@@ -9,7 +9,7 @@
 - `comparison.png`: Nearest Neighborで拡大した横並び比較。
 - `comparison.json`: 参照とのRGB絶対誤差、色数、処理時間。
 
-比較用の生成スクリプトはLogical Resolutionを明示し、従来の32×32参照画像と同じ寸法を保ちます。アプリ・CLIのデフォルトはPreserve Resolutionです。PNG・JSONは2026-09-23のShape改善後に再生成しました。導入前の記録はGitの`9f081f1`から取得できます。全設定でShapeは中です。
+比較用の生成スクリプトはLogical Resolutionを明示し、従来の32×32参照画像と同じ寸法を保ちます。アプリ・CLIのデフォルトはPreserve Resolutionです。PNG・JSONは2026-09-23のShape改善後に再生成しました。導入前の記録はGitの`43ff001`から取得できます。全設定でShapeは中です。
 
 低コントラストの縁・小形状・単独ノイズを分離したfixtureと旧版比較は[`shape/README.md`](shape/README.md)を参照してください。
 

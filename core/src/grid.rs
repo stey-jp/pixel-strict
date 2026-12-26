@@ -57,7 +57,9 @@ pub fn candidates(width: u32, height: u32) -> Vec<Grid> {
                 continue;
             }
             let grid = from_width(width, height, n);
-            if grid.width as u64 * grid.height as u64 <= 1_048_576 && !result.contains(&grid) {
+            if grid.width as u64 * grid.height as u64 <= crate::MAX_PRESERVE_CELLS
+                && !result.contains(&grid)
+            {
                 result.push(grid);
             }
         }
@@ -66,19 +68,22 @@ pub fn candidates(width: u32, height: u32) -> Vec<Grid> {
 }
 
 pub fn profiles(q: &Quantized, w: usize, h: usize) -> (Vec<f64>, Vec<f64>) {
+    if q.colors.len() == 1 {
+        return (vec![0.0; w], vec![0.0; h]);
+    }
+    let energy = q
+        .distances
+        .map(|row| row.map(|d| (d.sqrt() - 0.04).max(0.0) as f64));
     let mut x = vec![0.0; w];
     let mut y = vec![0.0; h];
     for (row, row_energy) in y.iter_mut().enumerate() {
         for (col, col_energy) in x.iter_mut().enumerate() {
             let a = q.labels[row * w + col] as usize;
             if col > 0 {
-                *col_energy += (q.distances[a][q.labels[row * w + col - 1] as usize].sqrt() - 0.04)
-                    .max(0.0) as f64;
+                *col_energy += energy[a][q.labels[row * w + col - 1] as usize];
             }
             if row > 0 {
-                *row_energy += (q.distances[a][q.labels[(row - 1) * w + col] as usize].sqrt()
-                    - 0.04)
-                    .max(0.0) as f64;
+                *row_energy += energy[a][q.labels[(row - 1) * w + col] as usize];
             }
         }
     }

@@ -2,3 +2,13 @@
 /output/
 *.log
 .DS_Store
+.env
+.env.*
+!.env.example
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.key
+*.pem
+*.mobileprovision

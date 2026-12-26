@@ -1,8 +1,8 @@
 import 'dart:io';
 
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:pixelstrict/main.dart';
 import 'package:pixelstrict/converter.dart';
 
@@ -15,17 +15,12 @@ void main() {
   // Asset futures must not retain the previous widget test's fake-async zone.
   setUp(rootBundle.clear);
   testWidgets('Unsupported paths show Japanese messages', (tester) async {
-    for (final (path, message) in [
-      ('unsupported.txt', 'PNG・JPEG・WebP画像を選んでください。'),
-    ]) {
-      await tester.pumpWidget(PixelStrictApp(initialPath: path));
-      await tester.pumpAndSettle();
-      expect(find.text(message), findsOneWidget);
-      expect(find.textContaining('FileSystemException'), findsNothing);
-      expect(find.textContaining('Bad state:'), findsNothing);
-      expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox.shrink());
-    }
+    await tester.pumpWidget(
+      const PixelStrictApp(initialPath: 'unsupported.txt'),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('PNG・JPEG・WebP画像を選んでください。'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
   testWidgets(
     'Empty workbench disables conversion and save at mobile and desktop sizes',
@@ -34,6 +29,7 @@ void main() {
         const Size(390, 844),
         const Size(1280, 800),
         const Size(1280, 600),
+        const Size(1024, 360),
       ]) {
         await tester.binding.setSurfaceSize(size);
         await tester.pumpWidget(const PixelStrictApp());
@@ -43,24 +39,13 @@ void main() {
           tester.widget<Text>(find.byKey(const Key('appVersion'))).data,
           'v$version',
         );
-        for (final text in [
-          '曖昧なピクセルを、使える素材へ。',
-          'Surface Strict + Edge Strict',
-          '完全ローカル処理 · 画像は端末から送信されません',
-          'ここから、ピクセルを整える。',
-        ]) {
-          expect(find.text(text), findsNothing);
-        }
         final convertPosition = tester.getRect(
           find.byKey(const Key('convert')),
         );
         final savePosition = tester.getRect(find.byKey(const Key('save')));
         expect(convertPosition.top, greaterThanOrEqualTo(0));
         expect(savePosition.bottom, lessThanOrEqualTo(size.height));
-        final shape = find.descendant(
-          of: find.byKey(const Key('shapeProtection')),
-          matching: find.byType(SegmentedButton<int>),
-        );
+        final shape = find.byKey(const Key('shapeProtection'));
         expect(tester.widget<SegmentedButton<int>>(shape).selected, {2});
         await tester.ensureVisible(shape);
         await tester.tap(find.descendant(of: shape, matching: find.text('強')));

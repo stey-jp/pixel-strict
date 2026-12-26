@@ -3,8 +3,6 @@
 
 #include <windows.h>
 
-#include <functional>
-#include <memory>
 #include <string>
 
 // A class abstraction for a high DPI-aware Win32 Window. Intended to be
@@ -25,7 +23,7 @@ class Win32Window {
         : width(width), height(height) {}
   };
 
-  Win32Window();
+  Win32Window() = default;
   virtual ~Win32Window();
 
   // Creates a win32 window with |title| that is positioned and sized using
@@ -44,10 +42,6 @@ class Win32Window {
 
   // Inserts |content| into the window tree.
   void SetChildContent(HWND content);
-
-  // Returns the backing Window handle to enable clients to set icon and other
-  // window properties. Returns nullptr if the window has been destroyed.
-  HWND GetHandle();
 
   // If true, closing this window will quit the application.
   void SetQuitOnClose(bool quit_on_close);
@@ -72,8 +66,6 @@ class Win32Window {
   virtual void OnDestroy();
 
  private:
-  friend class WindowClassRegistrar;
-
   // OS callback called by message pump. Handles the WM_NCCREATE message which
   // is passed when the non-client area is being created and enables automatic
   // non-client DPI scaling so that the non-client area automatically

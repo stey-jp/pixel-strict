@@ -14,6 +14,12 @@ class ImageConversionException extends FormatException {
   const ImageConversionException(super.message);
 }
 
+void validateInputLength(int? length) {
+  if (length != null && (length < 1 || length > maxInputBytes)) {
+    throw const ImageConversionException('画像は1 byte〜64 MiBで指定してください。');
+  }
+}
+
 String _nativeErrorMessage(String message) {
   if (message.startsWith('Preserve output requires')) {
     return 'このGrid幅では元のサイズと均等な正方形セルを両立できません。'
@@ -58,6 +64,8 @@ class ConversionSettings {
     this.edgeProtection = 2,
     this.shapeProtection = 2,
     this.median = false,
+    this.removeBackground = false,
+    this.trim = false,
   });
   final OutputMode outputMode;
   final int? gridWidth;
@@ -66,6 +74,8 @@ class ConversionSettings {
   final int edgeProtection;
   final int shapeProtection;
   final bool median;
+  final bool removeBackground;
+  final bool trim;
   Map<String, Object?> toJson() => {
     'output_mode': outputMode.name,
     'grid_width': gridWidth,
@@ -74,6 +84,8 @@ class ConversionSettings {
     'edge_protection': edgeProtection,
     'shape_protection': shapeProtection,
     'median': median,
+    'remove_background': removeBackground,
+    'trim': trim,
   };
 }
 
@@ -83,8 +95,8 @@ class ConversionResult {
   final Map<String, dynamic> report;
   int get width => report['output_width'] as int;
   int get height => report['output_height'] as int;
-  int get gridWidth => (report['grid'] as Map)['width'] as int;
-  int get gridHeight => (report['grid'] as Map)['height'] as int;
+  int get gridWidth => width ~/ cellPitch;
+  int get gridHeight => height ~/ cellPitch;
   int get cellPitch => report['cell_pitch'] as int;
   int get colorCount => (report['palette'] as List).length;
   double get milliseconds => (report['processing_ms'] as num).toDouble();
@@ -94,9 +106,7 @@ Future<ConversionResult> convertImage(
   Uint8List bytes,
   ConversionSettings settings,
 ) async {
-  if (bytes.isEmpty || bytes.length > maxInputBytes) {
-    throw const ImageConversionException('画像は1 byte〜64 MiBで指定してください。');
-  }
+  validateInputLength(bytes.length);
   final transferred = TransferableTypedData.fromList([bytes]);
   final json = jsonEncode(settings.toJson());
   return Isolate.run(

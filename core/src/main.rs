@@ -1,7 +1,7 @@
 use pixelstrict_core::{MAX_INPUT_BYTES, Options, OutputMode, convert};
 use std::{
     env, fs,
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
     process,
 };
@@ -57,7 +57,7 @@ fn run() -> Result<(), String> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
-            "PixelStrict\nUsage: pixelstrict INPUT OUTPUT.png [--grid auto|WIDTH] [--output preserve|logical] [--colors auto|16|24|32] [--smoothing 1|2|3] [--edge 1|2|3] [--shape 1|2|3] [--median] [--report FILE.json]\nOutput defaults to preserve: source dimensions with equal integer square cells. Grid WIDTH is the logical cell count across; its pitch must divide both source dimensions. Logical output keeps one pixel per cell. Existing files are never overwritten."
+            "PixelStrict\nUsage: pixelstrict INPUT OUTPUT.png [--grid auto|WIDTH] [--output preserve|logical] [--colors auto|16|24|32] [--smoothing 1|2|3] [--edge 1|2|3] [--shape 1|2|3] [--median] [--remove-background] [--trim] [--report FILE.json]\nOutput defaults to preserve: source dimensions with equal integer square cells. Grid WIDTH is the logical cell count across; its pitch must divide both source dimensions. Logical output keeps one pixel per cell.\n--remove-background clears a dominant edge-connected color. --trim crops transparent margins in whole cells. Existing files are never overwritten."
         );
         return Ok(());
     }
@@ -66,17 +66,22 @@ fn run() -> Result<(), String> {
     }
     let mut options = Options::default();
     let mut report = None;
-    let mut i = 2;
-    while i < args.len() {
-        let flag = args[i].to_str().ok_or("Invalid flag")?;
-        if flag == "--median" {
-            options.median = true;
-            i += 1;
+    let mut flags = args[2..].iter();
+    while let Some(flag) = flags.next() {
+        let flag = flag.to_str().ok_or("Invalid flag")?;
+        let toggle = match flag {
+            "--median" => Some(&mut options.median),
+            "--remove-background" => Some(&mut options.remove_background),
+            "--trim" => Some(&mut options.trim),
+            _ => None,
+        };
+        if let Some(toggle) = toggle {
+            *toggle = true;
             continue;
         }
-        i += 1;
-        let value = args
-            .get(i)
+        let value = flags
+            .next()
+            .filter(|value| !value.as_encoded_bytes().starts_with(b"--"))
             .ok_or_else(|| format!("Missing value for {flag}"))?;
         let number = || {
             value
@@ -85,6 +90,7 @@ fn run() -> Result<(), String> {
                 .parse::<u32>()
                 .map_err(|_| format!("Invalid value for {flag}"))
         };
+        let strength = || u8::try_from(number()?).map_err(|_| "Strength out of range".to_owned());
         match flag {
             "--output" => {
                 options.output_mode = match value.to_str() {
@@ -107,21 +113,12 @@ fn run() -> Result<(), String> {
                     Some(u8::try_from(number()?).map_err(|_| "Colors out of range")?)
                 }
             }
-            "--smoothing" => {
-                options.smoothing = u8::try_from(number()?).map_err(|_| "Strength out of range")?
-            }
-            "--edge" => {
-                options.edge_protection =
-                    u8::try_from(number()?).map_err(|_| "Strength out of range")?
-            }
-            "--report" => report = Some(value.clone()),
-            "--shape" => {
-                options.shape_protection =
-                    u8::try_from(number()?).map_err(|_| "Strength out of range")?
-            }
+            "--smoothing" => options.smoothing = strength()?,
+            "--edge" => options.edge_protection = strength()?,
+            "--shape" => options.shape_protection = strength()?,
+            "--report" => report = Some(value),
             _ => return Err(format!("Unknown option {flag}")),
         }
-        i += 1;
     }
     if !Path::new(&args[1])
         .extension()
@@ -130,10 +127,7 @@ fn run() -> Result<(), String> {
         return Err("Output extension must be .png".into());
     }
     let output_path = destination(Path::new(&args[1]))?;
-    let report_path = report
-        .as_ref()
-        .map(|p| destination(Path::new(p)))
-        .transpose()?;
+    let report_path = report.map(|p| destination(Path::new(p))).transpose()?;
     if output_path.exists() || report_path.as_ref().is_some_and(|p| p.exists()) {
         return Err("Output/report already exists; choose new paths".into());
     }
@@ -145,23 +139,28 @@ fn run() -> Result<(), String> {
     }) {
         return Err("Output and report must be different files".into());
     }
-    let metadata = fs::metadata(&args[0]).map_err(|e| e.to_string())?;
-    if metadata.len() > MAX_INPUT_BYTES as u64 {
+    let input = fs::File::open(&args[0]).map_err(|e| e.to_string())?;
+    let len = input.metadata().map_err(|e| e.to_string())?.len();
+    if len > MAX_INPUT_BYTES as u64 {
         return Err("Input exceeds 64 MiB".into());
     }
-    let bytes = fs::read(&args[0]).map_err(|e| e.to_string())?;
+    // The file may grow between the size check and the read.
+    let mut bytes = Vec::with_capacity(len as usize);
+    input
+        .take(MAX_INPUT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
     let converted = convert(&bytes, &options)?;
+    drop(bytes);
     let json = serde_json::to_string_pretty(&converted.report).map_err(|e| e.to_string())?;
     let mut output = PendingFile::create(output_path)?;
     let mut report = report_path.map(PendingFile::create).transpose()?;
     output.write(&converted.png)?;
     if let Some(file) = &mut report {
         file.write(json.as_bytes())?;
-    }
-    output.keep = true;
-    if let Some(file) = &mut report {
         file.keep = true;
     }
+    output.keep = true;
     println!("{json}");
     Ok(())
 }

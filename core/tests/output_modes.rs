@@ -22,6 +22,86 @@ fn preserve_defaults_and_json_modes() {
 }
 
 #[test]
+fn matte_removal_respects_closed_shapes_and_trims_in_whole_cells() {
+    let source = RgbaImage::from_fn(30, 24, |x, y| {
+        let (i, j) = (x / 3, y / 3);
+        if (2..7).contains(&i) && (1..6).contains(&j) && (i, j) != (4, 3) {
+            Rgba([18, 60, 100, 255])
+        } else {
+            Rgba([255 - (x % 9) as u8, 255, 255, 255])
+        }
+    });
+    let bytes = encode(&source);
+    let options = Options {
+        grid_width: Some(10),
+        remove_background: true,
+        colors: Some(16),
+        ..Options::default()
+    };
+    let full = convert(&bytes, &options).unwrap();
+    assert_eq!(
+        full.report.background_pixels_removed,
+        Some(30 * 24 - 15 * 15)
+    );
+    let image = decoded(&full.png);
+    assert_eq!(image.dimensions(), (30, 24));
+    assert_eq!(image.get_pixel(0, 0).0, [0; 4]);
+    assert_eq!(image.get_pixel(12, 9)[3], 255);
+    for (output_mode, pitch) in [(OutputMode::Preserve, 3), (OutputMode::Logical, 1)] {
+        let result = convert(
+            &bytes,
+            &Options {
+                output_mode,
+                trim: true,
+                ..options
+            },
+        )
+        .unwrap();
+        let crop = result.report.crop.unwrap();
+        assert_eq!((crop.x, crop.y, crop.width, crop.height), (2, 1, 5, 5));
+        assert_eq!(result.report.cell_pitch, pitch);
+        let trimmed = decoded(&result.png);
+        assert_eq!(trimmed.dimensions(), (5 * pitch, 5 * pitch));
+        assert!(trimmed.pixels().all(|p| p[3] == 255));
+        assert!(trimmed.get_pixel(2 * pitch, 2 * pitch)[0] > 230);
+        assert!(result.report.palette.iter().all(|p| p[3] == 255));
+    }
+    let trimmed = convert(
+        &full.png,
+        &Options {
+            grid_width: Some(10),
+            trim: true,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(decoded(&trimmed.png).dimensions(), (15, 15));
+    assert_eq!(trimmed.report.background_pixels_removed, None);
+}
+
+#[test]
+fn ambiguous_mattes_and_blank_images_are_preserved() {
+    for source in [
+        RgbaImage::from_pixel(8, 6, Rgba([255; 4])),
+        RgbaImage::new(8, 6),
+        RgbaImage::from_fn(8, 6, |x, _| Rgba([if x < 4 { 0 } else { 255 }, 0, 0, 255])),
+    ] {
+        let result = convert(
+            &encode(&source),
+            &Options {
+                grid_width: Some(8),
+                remove_background: true,
+                trim: true,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(result.report.background_pixels_removed, Some(0));
+        assert_eq!(decoded(&result.png), source);
+    }
+}
+
+#[test]
 fn preserve_paints_uniform_rectangles_without_new_colors_or_alpha() {
     for (width, height, pitch) in [
         (1254, 1254, 3),
@@ -45,8 +125,7 @@ fn preserve_paints_uniform_rectangles_without_new_colors_or_alpha() {
             ..Options::default()
         };
         let result = convert(&bytes, &options).unwrap();
-        assert_eq!(result.png, convert(&bytes, &options).unwrap().png);
-        let output = image::load_from_memory(&result.png).unwrap().to_rgba8();
+        let output = decoded(&result.png);
         assert_eq!(output.dimensions(), source.dimensions());
         assert_eq!(
             (result.report.output_width, result.report.output_height),
@@ -81,7 +160,7 @@ fn preserve_paints_uniform_rectangles_without_new_colors_or_alpha() {
                 (legacy.report.output_width, legacy.report.output_height),
                 (width / pitch, height / pitch)
             );
-            Some(image::load_from_memory(&legacy.png).unwrap().to_rgba8())
+            Some(decoded(&legacy.png))
         } else {
             None
         };
@@ -179,13 +258,7 @@ fn auto_preserve_selects_only_equal_integer_square_cells() {
     for (w, h) in [(197, 197), (1254, 1254), (126, 84), (197, 199)] {
         let input = image::imageops::resize(&source, w, h, image::imageops::FilterType::Nearest);
         let result = convert(&encode(&input), &Options::default()).unwrap();
-        assert_eq!(
-            image::load_from_memory(&result.png)
-                .unwrap()
-                .to_rgba8()
-                .dimensions(),
-            (w, h)
-        );
+        assert_eq!(decoded(&result.png).dimensions(), (w, h));
         for candidate in &result.report.candidates {
             let g = candidate.grid;
             assert!(w.is_multiple_of(g.width));
@@ -222,9 +295,7 @@ fn auto_preserve_selects_only_equal_integer_square_cells() {
 #[test]
 fn logical_pngs_match_existing_regression_samples_byte_for_byte() {
     let bytes = include_bytes!("../../samples/house-pseudo.png");
-    let reference = image::load_from_memory(include_bytes!("../../samples/house-reference.png"))
-        .unwrap()
-        .to_rgba8();
+    let reference = decoded(include_bytes!("../../samples/house-reference.png"));
     for (width, colors, smoothing, png) in [
         (
             None,
@@ -259,7 +330,7 @@ fn logical_pngs_match_existing_regression_samples_byte_for_byte() {
         assert_eq!(result.png, png);
         // Shape improvements intentionally update the PNG goldens, but must
         // remain close to the independent known-grid reference as well.
-        let image = image::load_from_memory(&result.png).unwrap().to_rgba8();
+        let image = decoded(&result.png);
         let error: u64 = image
             .pixels()
             .zip(reference.pixels())
@@ -297,13 +368,7 @@ fn ffi_old_json_defaults_to_preserve_and_returns_additive_report_fields() {
         assert!(report["silhouette_count"].as_u64().unwrap() > 0);
         assert!((0.0..=1.0).contains(&report["shape_score"].as_f64().unwrap()));
         let png = std::slice::from_raw_parts(ps_result_png(result), ps_result_png_len(result));
-        assert_eq!(
-            image::load_from_memory(png)
-                .unwrap()
-                .to_rgba8()
-                .dimensions(),
-            (96, 96)
-        );
+        assert_eq!(decoded(png).dimensions(), (96, 96));
         ps_result_free(result);
     }
 }

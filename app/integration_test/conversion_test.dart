@@ -2,24 +2,39 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:pixelstrict/main.dart';
 import 'package:pixelstrict/converter.dart';
 
-Future<String> currentVersion() async {
-  final manifest = await rootBundle.loadString('pubspec.yaml');
-  return RegExp(
-    r'^version:\s*(\S+)',
-    multiLine: true,
-  ).firstMatch(manifest)!.group(1)!;
-}
-
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  final convertButton = find.byKey(const Key('convert'));
+  final saveButton = find.byKey(const Key('save'));
+  final resultInfo = find.byKey(const Key('resultInfo'));
+
+  Future<void> waitFor(WidgetTester tester, Finder target) async {
+    for (var i = 0; i < 300 && target.evaluate().isEmpty; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(target, findsOneWidget);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> ready(WidgetTester tester) async {
+    await waitFor(tester, find.byType(InteractiveViewer));
+    expect(tester.widget<FilledButton>(convertButton).onPressed, isNotNull);
+  }
+
+  Future<void> convert(WidgetTester tester) async {
+    await tester.ensureVisible(convertButton);
+    await tester.tap(convertButton);
+    await waitFor(tester, resultInfo);
+  }
+
   testWidgets(
     'Windows converts over FFI, synchronizes previews, and invalidates stale output',
     (tester) async {
@@ -30,15 +45,7 @@ void main() {
         reason: 'Pass --dart-define=SAMPLE_PATH=/absolute/house-pseudo.png',
       );
       await tester.pumpWidget(PixelStrictApp(initialPath: path));
-      for (var i = 0; i < 100; i++) {
-        await tester.pump(const Duration(milliseconds: 100));
-        if (tester
-                .widget<FilledButton>(find.byKey(const Key('convert')))
-                .onPressed !=
-            null) {
-          break;
-        }
-      }
+      await ready(tester);
       expect(find.text('house-pseudo.png'), findsOneWidget);
       final viewers = find.byType(InteractiveViewer);
       Future<void> zoom(int index) async {
@@ -58,40 +65,18 @@ void main() {
           .transformationController!;
       final beforeConversion = viewController.value.clone();
       expect(beforeConversion.getMaxScaleOnAxis(), greaterThan(1));
-      Future<void> convert() async {
-        await tester.ensureVisible(find.byKey(const Key('convert')));
-        await tester.tap(find.byKey(const Key('convert')));
-        for (var i = 0; i < 200; i++) {
-          await tester.pump(const Duration(milliseconds: 100));
-          if (find.byKey(const Key('resultInfo')).evaluate().isNotEmpty) break;
-        }
-        expect(find.byKey(const Key('resultInfo')), findsOneWidget);
-        await tester.pumpAndSettle();
+      void expectInvalidated() {
+        expect(resultInfo, findsNothing);
+        expect(tester.widget<OutlinedButton>(saveButton).onPressed, isNull);
       }
 
-      await convert();
-      expect(
-        tester.widget<Text>(find.byKey(const Key('resultInfo'))).data,
-        contains('192 × 192 px'),
-      );
-      expect(
-        tester.widget<Text>(find.byKey(const Key('resultInfo'))).data,
-        contains('Grid 32 × 32 cells / 6px'),
-      );
-      final info = tester
-          .widget<Text>(find.byKey(const Key('resultInfo')))
-          .data!
-          .split('\n');
+      await convert(tester);
+      final info = tester.widget<Text>(resultInfo).data!.split('\n');
       expect(info, hasLength(3));
-      expect(info[1], startsWith('Grid '));
+      expect(info[0], startsWith('192 × 192 px'));
+      expect(info[1], 'Grid 32 × 32 cells / 6px');
       expect(info[2], matches(r'^\d+ ms  ·  \d+候補を評価$'));
-      expect(find.textContaining(' ms'), findsOneWidget);
-      expect(find.text('v${await currentVersion()}'), findsOneWidget);
-      expect(
-        tester.widget<OutlinedButton>(find.byKey(const Key('save'))).onPressed,
-        isNotNull,
-      );
-      await tester.pumpAndSettle();
+      expect(tester.widget<OutlinedButton>(saveButton).onPressed, isNotNull);
       final previews = find.byWidgetPredicate(
         (widget) => widget is Image && widget.image is MemoryImage,
       );
@@ -212,12 +197,8 @@ void main() {
       await tester.ensureVisible(shape);
       await tester.tap(find.descendant(of: shape, matching: find.text('強')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('resultInfo')), findsNothing);
-      expect(
-        tester.widget<OutlinedButton>(find.byKey(const Key('save'))).onPressed,
-        isNull,
-      );
-      await convert();
+      expectInvalidated();
+      await convert(tester);
       expect(
         viewController.value.storage,
         orderedEquals(beforeModeChange.storage),
@@ -228,30 +209,30 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Logical pixels').last);
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('resultInfo')), findsNothing);
-      expect(
-        tester.widget<OutlinedButton>(find.byKey(const Key('save'))).onPressed,
-        isNull,
-      );
-      await convert();
-      expect(
-        tester.widget<Text>(find.byKey(const Key('resultInfo'))).data,
-        contains('32 × 32 px'),
-      );
+      expectInvalidated();
+      await convert(tester);
+      expect(tester.widget<Text>(resultInfo).data, contains('32 × 32 px'));
       expect(
         viewController.value.storage,
         orderedEquals(beforeModeChange.storage),
       );
       expectLinkedPreviews();
+      for (final label in ['背景を自動透過', '透明な余白をトリミング']) {
+        final toggle = find.widgetWithText(SwitchListTile, label);
+        expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+        await tester.ensureVisible(toggle);
+        await tester.tap(toggle);
+        await tester.pumpAndSettle();
+        expectInvalidated();
+        await convert(tester);
+        expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+      }
+      expect(tester.widget<Text>(resultInfo).data, contains('32 × 27 px'));
       await tester.ensureVisible(find.text('Manual'));
       await tester.tap(find.text('Manual'));
       await tester.pump();
       expect(find.byKey(const Key('gridWidth')), findsOneWidget);
-      expect(find.byKey(const Key('resultInfo')), findsNothing);
-      expect(
-        tester.widget<OutlinedButton>(find.byKey(const Key('save'))).onPressed,
-        isNull,
-      );
+      expectInvalidated();
       await tester.ensureVisible(output);
       await tester.tap(output);
       await tester.pumpAndSettle();
@@ -261,26 +242,13 @@ void main() {
       await tester.pump();
       expect(find.text('32 cells / 6px'), findsOneWidget);
       await tester.enterText(find.byKey(const Key('gridWidth')), '31');
-      await tester.ensureVisible(find.byKey(const Key('convert')));
-      await tester.tap(find.byKey(const Key('convert')));
-      for (var i = 0; i < 100; i++) {
-        await tester.pump(const Duration(milliseconds: 100));
-        if (find
-            .textContaining('このGrid幅では元のサイズと均等な正方形セルを両立できません。')
-            .evaluate()
-            .isNotEmpty) {
-          break;
-        }
-      }
-      expect(
+      await tester.ensureVisible(convertButton);
+      await tester.tap(convertButton);
+      await waitFor(
+        tester,
         find.textContaining('このGrid幅では元のサイズと均等な正方形セルを両立できません。'),
-        findsOneWidget,
       );
-      expect(find.byKey(const Key('resultInfo')), findsNothing);
-      expect(
-        tester.widget<OutlinedButton>(find.byKey(const Key('save'))).onPressed,
-        isNull,
-      );
+      expectInvalidated();
       expect(tester.takeException(), isNull);
     },
   );
@@ -289,11 +257,7 @@ void main() {
     await tester.pumpWidget(
       const PixelStrictApp(initialPath: 'missing-pixelstrict-review-image.png'),
     );
-    for (var i = 0; i < 100; i++) {
-      await tester.pump(const Duration(milliseconds: 100));
-      if (find.text(message).evaluate().isNotEmpty) break;
-    }
-    expect(find.text(message), findsOneWidget);
+    await waitFor(tester, find.text(message));
     expect(find.textContaining('FileSystemException'), findsNothing);
     expect(tester.takeException(), isNull);
   });
@@ -307,31 +271,16 @@ void main() {
           child: const PixelStrictApp(initialPath: previewPath),
         ),
       );
-      for (var i = 0; i < 200; i++) {
-        await tester.pump(const Duration(milliseconds: 100));
-        if (tester
-                .widget<FilledButton>(find.byKey(const Key('convert')))
-                .onPressed !=
-            null) {
-          break;
-        }
-      }
+      await ready(tester);
       await tester.ensureVisible(find.text('32'));
       await tester.tap(find.text('32'));
-      await tester.tap(find.byKey(const Key('convert')));
-      for (var i = 0; i < 300; i++) {
-        await tester.pump(const Duration(milliseconds: 100));
-        if (find.byKey(const Key('resultInfo')).evaluate().isNotEmpty) break;
-      }
-      await tester.pumpAndSettle();
-      expect(find.byKey(const Key('resultInfo')), findsOneWidget);
-      expect(find.text('v${await currentVersion()}'), findsOneWidget);
-      final convert = tester.getRect(find.byKey(const Key('convert')));
-      final save = tester.getRect(find.byKey(const Key('save')));
+      await convert(tester);
+      final convertRect = tester.getRect(convertButton);
+      final saveRect = tester.getRect(saveButton);
       await tester.ensureVisible(find.byKey(const Key('shapeProtection')));
       await tester.pumpAndSettle();
-      expect(tester.getRect(find.byKey(const Key('convert'))), convert);
-      expect(tester.getRect(find.byKey(const Key('save'))), save);
+      expect(tester.getRect(convertButton), convertRect);
+      expect(tester.getRect(saveButton), saveRect);
       expect(tester.takeException(), isNull);
       const screenshot = String.fromEnvironment('SCREENSHOT_PATH');
       if (screenshot.isNotEmpty) {

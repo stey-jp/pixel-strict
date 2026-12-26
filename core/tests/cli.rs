@@ -88,12 +88,14 @@ fn cli_output_modes_reports_and_errors() {
     for args in [
         vec!["--output", "invalid"],
         vec!["--output"],
+        vec!["--report", "--median"],
         vec!["--shape", "0"],
         vec!["--shape", "4"],
         vec!["--shape"],
         vec!["--grid", "31", "--output", "preserve"],
     ] {
         let result = Command::new(binary)
+            .current_dir(&temp)
             .arg(&input)
             .arg(&output)
             .args(args)
@@ -101,6 +103,7 @@ fn cli_output_modes_reports_and_errors() {
             .unwrap();
         assert!(!result.status.success());
         assert!(!output.exists());
+        assert!(!temp.join("--median").exists());
     }
     // Both spellings name the same new file; reject before creating either.
     let output = temp.join("alias.png");

@@ -30,6 +30,9 @@ pub(crate) struct SourceShape {
 impl SourceShape {
     pub fn new(q: &Quantized, w: usize, h: usize) -> Self {
         let mut result = Self::default();
+        if q.colors.len() == 1 {
+            return result;
+        }
         let mut runs: Vec<Run> = Vec::new();
         for vertical in [false, true] {
             let (length, rows) = if vertical { (h, w) } else { (w, h) };
@@ -94,16 +97,18 @@ impl SourceShape {
                         };
                         // Weak color variations require spatial support in the
                         // other dimension; random quantization specks are not lines.
-                        let coherent = (same(-1) && same(1))
-                            || (same(-1) && same(-2))
-                            || (same(1) && same(2))
-                            || (width >= 2 && (same(-1) || same(1)));
                         if q.distances[a.label as usize][b.label as usize]
                             .min(q.distances[b.label as usize][c.label as usize])
                             <= 0.008
-                            && !coherent
                         {
-                            continue;
+                            let (prev, next) = (same(-1), same(1));
+                            if !((prev && next)
+                                || (width >= 2 && (prev || next))
+                                || (prev && same(-2))
+                                || (next && same(2)))
+                            {
+                                continue;
+                            }
                         }
                         // Compact source probes prevent coarse grids hiding a
                         // vanished small component. Single-pixel specks are excluded.

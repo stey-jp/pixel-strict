@@ -25,9 +25,10 @@ fn main() {
     ] {
         let input = dir.join(format!("{name}-input.png"));
         source.save(&input).unwrap();
+        let bytes = fs::read(input).unwrap();
         for (suffix, grid_width) in [("manual", Some(manual_width)), ("auto", None)] {
             let result = convert(
-                &fs::read(&input).unwrap(),
+                &bytes,
                 &Options {
                     grid_width,
                     colors: Some(32),

@@ -1,12 +1,14 @@
+mod background;
 mod cell;
 mod color;
 pub mod ffi;
 pub mod grid;
 mod shape;
 
+pub use background::Crop;
 pub use cell::{Class, Metrics};
 pub use grid::Grid;
-use image::{ImageEncoder, ImageReader, RgbaImage};
+use image::{ImageDecoder, ImageEncoder, ImageReader, RgbaImage};
 use serde::{Deserialize, Serialize};
 use std::{io::Cursor, time::Instant};
 
@@ -33,6 +35,10 @@ pub struct Options {
     pub edge_protection: u8,
     pub shape_protection: u8,
     pub median: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub remove_background: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub trim: bool,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -44,6 +50,8 @@ impl Default for Options {
             edge_protection: 2,
             shape_protection: 2,
             median: false,
+            remove_background: false,
+            trim: false,
         }
     }
 }
@@ -102,6 +110,11 @@ pub struct Report {
     pub output_height: u32,
     /// Side length of each rendered square cell in output pixels (1 for Logical).
     pub cell_pitch: u32,
+    /// Bounds within the selected grid, in whole cells.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crop: Option<Crop>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub background_pixels_removed: Option<usize>,
     pub palette: Vec<[u8; 4]>,
     /// FLAT, EDGE, DETAIL, UNKNOWN, LINE (old indices remain unchanged).
     pub classes: [usize; 5],
@@ -129,19 +142,23 @@ fn preprocess(image: &mut RgbaImage, median: bool) {
     if !median {
         return;
     }
-    let source = image.clone();
-    let (w, h) = source.dimensions();
+    // Delay each write until the last 3x3 window using that row has passed.
+    let (w, h) = (image.width() as usize, image.height() as usize);
+    let pixels = image.as_mut().as_chunks_mut::<4>().0;
+    let mut previous = vec![[0u8; 4]; w];
+    let mut filtered = previous.clone();
     for y in 0..h {
-        for x in 0..w {
+        let rows = &pixels[y.saturating_sub(1) * w..(y + 2).min(h) * w];
+        for (x, dest) in filtered.iter_mut().enumerate() {
             // Median only within the same opacity class, preserving silhouette topology.
-            if source.get_pixel(x, y)[3] == 0 {
+            *dest = pixels[y * w + x];
+            if dest[3] == 0 {
                 continue;
             }
             let mut values = [[0u8; 9]; 3];
             let mut count = 0;
-            for sy in y.saturating_sub(1)..=(y + 1).min(h - 1) {
-                for sx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
-                    let p = source.get_pixel(sx, sy);
+            for row in rows.chunks_exact(w) {
+                for p in &row[x.saturating_sub(1)..(x + 2).min(w)] {
                     if p[3] == 0 {
                         continue;
                     }
@@ -153,10 +170,15 @@ fn preprocess(image: &mut RgbaImage, median: bool) {
             }
             for (c, v) in values.iter_mut().enumerate() {
                 v[..count].sort_unstable();
-                image.get_pixel_mut(x, y)[c] = v[count / 2];
+                dest[c] = v[count / 2];
             }
         }
+        if y > 0 {
+            pixels[(y - 1) * w..y * w].copy_from_slice(&previous);
+        }
+        std::mem::swap(&mut filtered, &mut previous);
     }
+    pixels[(h - 1) * w..].copy_from_slice(&previous);
 }
 
 pub fn convert(bytes: &[u8], options: &Options) -> Result<Conversion, String> {
@@ -164,7 +186,7 @@ pub fn convert(bytes: &[u8], options: &Options) -> Result<Conversion, String> {
     if bytes.is_empty() || bytes.len() > MAX_INPUT_BYTES {
         return Err("Input must be between 1 byte and 64 MiB".into());
     }
-    let reader = ImageReader::new(Cursor::new(bytes))
+    let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|e| e.to_string())?;
     if !matches!(
@@ -173,89 +195,69 @@ pub fn convert(bytes: &[u8], options: &Options) -> Result<Conversion, String> {
     ) {
         return Err("Supported formats: PNG, JPEG, WebP".into());
     }
-    let format = reader.format();
-    let (w, h) = reader
-        .into_dimensions()
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(256 * 1024 * 1024);
+    reader.limits(limits.clone());
+    let mut decoder = reader
+        .into_decoder()
         .map_err(|e| format!("Invalid image: {e}"))?;
+    let (w, h) = decoder.dimensions();
     if w == 0 || h == 0 || w > 8192 || h > 8192 || w as u64 * h as u64 > MAX_PIXELS {
         return Err("Image limit: 8192 per side and 16 megapixels".into());
     }
     let manual_grid = options.validate(w, h)?;
-    let mut reader = ImageReader::new(Cursor::new(bytes));
-    reader.set_format(format.unwrap());
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(8192);
-    limits.max_image_height = Some(8192);
-    limits.max_alloc = Some(256 * 1024 * 1024);
-    reader.limits(limits);
-    let mut decoded = reader
-        .decode()
-        .map_err(|e| format!("Decode failed: {e}"))?
-        .to_rgba8();
-    preprocess(&mut decoded, options.median);
-    let q = color::quantize(&decoded, options.colors);
-    drop(decoded);
-    let (xp, yp) = grid::profiles(&q, w as usize, h as usize);
-    let source_shape = shape::SourceShape::new(&q, w as usize, h as usize);
-    let mut grids = if let Some(g) = manual_grid {
-        vec![g]
-    } else {
-        let mut all = match options.output_mode {
+    let mut grids = match manual_grid {
+        Some(g) => vec![g],
+        None => match options.output_mode {
             OutputMode::Preserve => grid::preserve_candidates(w, h),
             OutputMode::Logical => grid::candidates(w, h),
-        };
-        all.retain(|g| g.width as u64 * g.height as u64 <= options.max_cells());
-        all.sort_by(|a, b| {
-            grid::alignment(*b, &xp, &yp)
-                .total_cmp(&grid::alignment(*a, &xp, &yp))
-                .then_with(|| b.width.cmp(&a.width))
-        });
-        all.truncate(8);
-        // Always keep a conservative fine-grid fallback if there is little evidence.
-        if w as u64 * h as u64 <= options.max_cells()
-            && !all.contains(&Grid {
-                width: w,
-                height: h,
-            })
-        {
-            all.push(Grid {
-                width: w,
-                height: h,
-            });
-        }
-        all
+        },
     };
+    grids.retain(|g| g.width as u64 * g.height as u64 <= options.max_cells());
     if grids.is_empty() {
         return Err("No valid grid candidates within the cell limit; try Logical output".into());
     }
-    let mut reports = Vec::new();
+    // Account for the decoded buffer as ImageReader::decode does.
+    let mut decoded = limits
+        .reserve(decoder.total_bytes())
+        .and_then(|()| decoder.set_limits(limits))
+        .and_then(|()| image::DynamicImage::from_decoder(decoder))
+        .map_err(|e| format!("Decode failed: {e}"))?
+        .into_rgba8();
+    preprocess(&mut decoded, options.median);
+    let background_pixels_removed = options
+        .remove_background
+        .then(|| background::remove(&mut decoded));
+    let q = color::quantize(&decoded, options.colors);
+    drop(decoded);
+    let size = (w as usize, h as usize);
+    let (xp, yp) = grid::profiles(&q, size.0, size.1);
+    let source_shape = shape::SourceShape::new(&q, size.0, size.1);
+    let mut ranked: Vec<_> = grids
+        .into_iter()
+        .map(|g| (g, grid::alignment(g, &xp, &yp)))
+        .collect();
+    ranked.sort_unstable_by(|(a, x), (b, y)| y.total_cmp(x).then_with(|| b.width.cmp(&a.width)));
+    // Keep the original resolution as a fallback when it missed the top eight.
+    if let Some(&fine) = ranked.iter().skip(8).find(|(g, _)| g.width == w) {
+        ranked[8] = fine;
+        ranked.truncate(9);
+    } else {
+        ranked.truncate(8);
+    }
+    let mut reports = Vec::with_capacity(ranked.len());
     let mut best: Option<(f64, Grid, Vec<u8>, [usize; 5])> = None;
-    for g in grids.drain(..) {
-        let cells = cell::analyze(&q, w as usize, h as usize, g)?;
-        let out = cell::decide(&cells, &q, g, options, (w as usize, h as usize));
-        let metrics = cell::evaluate(
-            &cells,
-            &out,
-            &q,
-            g,
-            grid::alignment(g, &xp, &yp),
-            w as usize,
-            h as usize,
-            &source_shape,
-        );
+    for (g, alignment) in ranked {
+        let cells = cell::analyze(&q, size.0, size.1, g)?;
+        let out = cell::decide(&cells, &q, g, options, size);
+        let metrics = cell::evaluate(&cells, &out, &q, g, alignment, size, &source_shape);
         let score = metrics.score;
         if best.as_ref().is_none_or(|b| {
             score > b.0 + 1e-9 || ((score - b.0).abs() <= 1e-9 && g.width > b.1.width)
         }) {
             let mut classes = [0; 5];
             for c in &cells {
-                classes[match c.class {
-                    Class::Flat => 0,
-                    Class::Edge => 1,
-                    Class::Detail => 2,
-                    Class::Unknown => 3,
-                    Class::Line => 4,
-                }] += 1;
+                classes[c.class as usize] += 1;
             }
             best = Some((score, g, out, classes));
         }
@@ -273,28 +275,48 @@ pub fn convert(bytes: &[u8], options: &Options) -> Result<Conversion, String> {
     let preserved_detail_count = selected.preserved_detail_count;
     let line_continuity_score = selected.line_continuity_retention;
     let shape_score = selected.shape_score;
-    let (output_width, output_height, cell_pitch) = match options.output_mode {
-        OutputMode::Preserve => (w, h, w / grid.width),
-        OutputMode::Logical => (grid.width, grid.height, 1),
+    let cell_pitch = match options.output_mode {
+        OutputMode::Preserve => w / grid.width,
+        OutputMode::Logical => 1,
     };
-    let mut rgba = vec![0; output_width as usize * output_height as usize * 4];
+    drop(source_shape);
+    drop(q.labels);
+    drop(q.source_luma);
+    let crop = if options.trim {
+        Crop::bounds(grid, &out, &q.colors)
+    } else {
+        None
+    };
+    let area = crop.unwrap_or(Crop {
+        x: 0,
+        y: 0,
+        width: grid.width,
+        height: grid.height,
+    });
+    let output_width = area.width * cell_pitch;
+    let output_height = area.height * cell_pitch;
+    let pitch = cell_pitch as usize;
+    let mut rgba = Vec::with_capacity(output_width as usize * output_height as usize);
     let mut used = [false; 32];
-    for (i, k) in out.into_iter().enumerate() {
-        let x = (i as u32 % grid.width) * cell_pitch;
-        let y = (i as u32 / grid.width) * cell_pitch;
-        // Paint decided cells directly into integer rectangles, without resampling.
-        for row in y..y + cell_pitch {
-            let start = (row as usize * output_width as usize + x as usize) * 4;
-            for pixel in rgba[start..start + cell_pitch as usize * 4].chunks_exact_mut(4) {
-                pixel.copy_from_slice(&q.colors[k as usize]);
-            }
+    for row in out
+        .chunks_exact(grid.width as usize)
+        .skip(area.y as usize)
+        .take(area.height as usize)
+    {
+        let start = rgba.len();
+        for &k in &row[area.x as usize..(area.x + area.width) as usize] {
+            used[k as usize] = true;
+            rgba.resize(rgba.len() + pitch, q.colors[k as usize]);
         }
-        used[k as usize] = true;
+        let end = rgba.len();
+        for _ in 1..pitch {
+            rgba.extend_from_within(start..end);
+        }
     }
     let mut png = Vec::new();
     image::codecs::png::PngEncoder::new(&mut png)
         .write_image(
-            &rgba,
+            rgba.as_flattened(),
             output_width,
             output_height,
             image::ExtendedColorType::Rgba8,
@@ -316,6 +338,8 @@ pub fn convert(bytes: &[u8], options: &Options) -> Result<Conversion, String> {
             output_width,
             output_height,
             cell_pitch,
+            crop,
+            background_pixels_removed,
             palette,
             classes,
             silhouette_count,

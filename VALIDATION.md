@@ -1,5 +1,33 @@
 # 検証結果
 
+## v0.2.0+12（2026-12-26）
+
+- Windows x64、Rust 1.101.0、Flutter 3.50.4、Dart 3.14.4。Rustテスト48件、Clippy、整形、全10ターゲットのコンパイルチェックに成功。従来設定の52条件で `751f6b3` とPNG、処理時間を除いたレポートが一致しました。
+- CLIの処理時間は同じPCで変更前後を交互に各3回測定した中央値です。1024×1024のタイル画像、32色、Preserve Autoで1,036.84 → 342.11 ms、1254×1254のPreserve Autoで548.49 → 386.79 ms、同じ画像のManual 418で164.51 → 128.29 msでした。
+- 同じツールチェーンでのWindows用静的ライブラリは、全形式の同時生成で42,055,948 bytes、単独のサイズ優先ビルドで5,991,046 bytes、不要な組み込み関数とデバッグ情報の除去後は **2,183,480 bytes**。MSVCでCプログラムをリンクし、背景透過とトリミングを有効にした5例でCLIと同一のPNGを確認しました。80×64のテスト画像では3,184画素を透過し、44×44を出力しました。
+- CLIは1,177,600 bytes、CargoのDLLは1,240,576 bytesです。ツールチェーン更新と機能追加後、下記の中間版より大きくなりました。アプリ全体をサイズ優先でビルドすると1024×1024のタイル画像で変換が約1.7倍の時間を要したため、変換速度を優先しています。
+- ローカルの全13コミットと公開対象223ファイルをGitleaks 8.30.1で確認しました。秘密情報の検出は0件です。cargo-auditのRustSec照合は34件、OSV照合はPub 60件、Androidのビルド用プラグイン2件とRelease実行時依存54件で、該当する既知の脆弱性は検出されませんでした。検査時点のデータベースとローカルの履歴が対象です。
+- Flutterの静的解析、Dart整形、ウィジェットテスト2件、Windows統合テスト3件に成功しました。Windows x64 Releaseは16ファイル、30,239,177 bytes。PNG・JPEG・WebPの合成画像では同梱DLLとCLIが同じPNGを返しました。デスクトップのショートカットは更新が必要な場合と不要な場合の両方で確認しました。
+- Android ARM64のRelease APKは18,333,648 bytes。バージョン0.2.0、コード12、公開FFI関数8個を確認しました。配布鍵が未設定のため未署名です。Android実機とmacOS / iOSアプリは未検証です。
+
+## 変換処理と配布サイズの最適化（2026-12-26、依存更新前の中間測定）
+
+Windows x64、Rust 1.97.1。変更前の `751f6b3` と今回のRelease CLIを同じPCで交互に各5回実行。表はレポートの処理時間と、各プロセスのピークWorking Setの中央値です。Flutter画面や端末での測定値は含みません。
+
+| 入力・設定 | 処理時間（変更前 → 後） | ピークメモリ（変更前 → 後） |
+| --- | ---: | ---: |
+| 1024×1024、32px角のタイル、32色、Preserve Auto | 1,066.77 → 366.74 ms | 85.17 → 67.95 MiB |
+| 同上、Manual 1024 | 782.31 → 249.74 ms | 85.28 → 68.49 MiB |
+| 1254×1254、Preserve Auto | 562.18 → 395.72 ms | 41.44 → 34.79 MiB |
+| 同上、Manual 418 | 167.79 → 130.45 ms | 24.16 → 21.02 MiB |
+| 512×512、ランダムRGBA、Median、32色、Manual 64 | 104.21 → 49.20 ms | 9.34 → 9.02 MiB |
+| `samples/house-pseudo.png`、Logical Auto | 51.60 → 35.43 ms | 8.62 → 7.97 MiB |
+
+- CLIは1,148,416 → 924,160 bytes、CargoのDLLは1,126,400 → 963,584 bytes。Windows x64のセル本体は72 → 56 bytes。FFIと出力形式は維持。
+- サンプル・合成画像52条件、固定シードのランダム入力120条件、4096×4096の白一色でMedianを有効にした1条件で、変更前後のPNGと `processing_ms` 以外のレポートが一致。サンプル生成例のPNG 38枚もリポジトリ内の画像と一致。
+- Rustテスト46件、Clippy、整形、全10ターゲットのRustチェック、Flutter解析・整形、ウィジェットテスト2件、Windows統合テスト3件に成功。1024×360の画面とCLIの `--report --median` を回帰条件に追加。Windows Release同梱DLLは4条件で変更前CLIと同じ結果を確認。
+- Windows Release一式は29,759,827 bytes。ビルド時のみ使用するWindowsの静的ライブラリ（配布対象外）は34,213,344 → 40,268,226 bytesに増加。Android ARM64のRelease APKは18,392,015 bytesで、既存のデバッグ署名とRustの公開関数8個を確認。Android実機とmacOS / iOSアプリは未検証。
+
 ## v0.1.9+10 — 斜めの帯と細線の連続性（2026-09-24）
 
 斜めの面の陰影を個別のLINEとして過剰に評価する問題に対し、Rustの`decide`へ元画像の斜め方向の明度照合を追加しました。浅い斜線・急な斜線・両傾斜を有限の方向候補で調べ、連続する4区間以上の支持を要求。1区間ずつ調べ、切れ目でその側の探索を止めます。整数座標の±1pxで階段の位相差を許容し、補間は行いません。追加バッファ・依存なし。境界位置が固定済みのセル、小形状、透明画素を含むセルは従来の保護を優先します。
@@ -88,7 +116,7 @@
 
 前回の細線補正だけでは、広い柱の側面を行ごとに異なる色・位置で選ぶ問題が残っていました。元画像で確認できる縦横の直線境界をanalyzeで記録し、decideで同じ側の面の色へ候補を制限しました。最大5セル内の3走査線ずつ、最低9点・80%以上の位置一致を要求。隣接セルの75%以上が同じ面であることを確認し、近接した別々の細線をまとめないようにしています。追加状態はセル当たり4 bytes。C ABI・Options・Report形式・描画・依存関係は変更なし。
 
-- ユーザー提供の`original.png`（1254×1254）を、旧`3524a83`と同じAuto / Colors 32 / Smoothing 2 / Edge 2 / Shape 2 / Median Offで比較。両方ともGrid 418×418・P=3。柱と窓枠のギザギザが減ることを拡大比較しました。代表区間（入力x=405..424、y=525..584）の柱の境界は元画像でx=412。P=3の出力ではx=411を期待し、20セル行のうちx=414へずれる行が**12→0**になりました。画像全体の完全復元を示す指標ではありません。元画像・派生比較画像はローカルのみに保存しています。
+- ユーザー提供の`original.png`（1254×1254）を、旧`0ce3224`と同じAuto / Colors 32 / Smoothing 2 / Edge 2 / Shape 2 / Median Offで比較。両方ともGrid 418×418・P=3。柱と窓枠のギザギザが減ることを拡大比較しました。代表区間（入力x=405..424、y=525..584）の柱の境界は元画像でx=412。P=3の出力ではx=411を期待し、20セル行のうちx=414へずれる行が**12→0**になりました。画像全体の完全復元を示す指標ではありません。元画像・派生比較画像はローカルのみに保存しています。
 - 合成`straight-facade`を追加。色ノイズと横帯があっても、縦横とも境界を一定位置に保持。Preserve / Logical、全画素の単色矩形、同一PNGの決定論性を確認しました。既存houseのPNG goldenと従来5種のShape fixtureの出力PNGは不変。粗い候補の指標が変わるbuilding-likeのJSONと新fixtureを更新しました。
 - UI: 右上は**v0.1.4+5**。同梱pubspecから取得し、Windows exeのFileVersion / ProductVersionとも一致。キャッチフレーズ、冗長なバッジ、フッターステータスバーを削除。変換・保存はスクロール外に固定し、処理時間はGridの直下に1回だけ表示します。
 - `cargo test --release --locked --manifest-path core/Cargo.toml`: **34件成功**。斜線・細線・近接した平行線・交差部・外形・小形状・単独ノイズ・両出力モードの既存回帰も成功。
@@ -107,14 +135,14 @@
 
 - 元画像で境界に接する細線について、線方向の最大5セルの占有量から配置先を決めます。3セル以上の直線の支持と2か所以上の境界接続を要求し、離れた平行線・太い柱・交差部の統合を避けます。縦横に同じ規則を使い、斜線の位置をそろえる処理は追加していません。
 - 背景との色差の1/8以内、かつOKLab二乗距離0.02以内の色を線の支持候補にします。隣セルに同じ色がなく、同方向の細線がある場合だけ補助し、広い面の色は支持に使いません。出力色は各セルに実在する色から選びます。半セル幅の直線は高コントラストの場合のみLINE判定を補強し、端点も保持します。
-- `vertical-boundary`（96×96、Grid 24、P=4、Colors 32、Smoothing 3）では、旧`2b2a967`の余分な線セル24個が0個へ。3本×20セルを一定の位置・幅で保持します。`vertical-shades`では旧版で消えた3本×20セルを端点まで保持。入力線は2pxなので、P=4での最小出力幅は4pxです。
+- `vertical-boundary`（96×96、Grid 24、P=4、Colors 32、Smoothing 3）では、旧`54467e9`の余分な線セル24個が0個へ。3本×20セルを一定の位置・幅で保持します。`vertical-shades`では旧版で消えた3本×20セルを端点まで保持。入力線は2pxなので、P=4での最小出力幅は4pxです。
 - 既存houseのAuto / Surface弱 / Surface強のPNGは**直前版とバイト単位で一致**。Autoは32×32・11色、Manualは弱24色／強20色、RGB MAEは3.113／3.255／3.258を維持。既存3種のShape fixtureのPNGも不変。JSON reportと比較資料は再生成しました。
 - `cargo test --release --locked --manifest-path core/Cargo.toml`: **33件成功**。追加2件で幅・位置・色変化・端点・横方向への回転・離れた平行線・太い柱・交差部を検証。Preserveの全セルが単色矩形、Logicalの対応、同一PNGの決定論性も確認。既存の斜線・外形・小形状・単独ノイズ・197/1254px非整数拡大のAuto回帰も成功。
 - `cargo clippy --release --locked --manifest-path core/Cargo.toml --all-targets -- -D warnings`、`cargo fmt --manifest-path core/Cargo.toml --check`、`flutter analyze --no-pub`: **成功、指摘なし**。
 - Windows FFI統合テスト: **成功**。変換、両出力モード、Report読取、同期preview、設定変更後の結果無効化、再変換と保存を確認。
 - `flutter build windows --release --no-pub`: **成功**。同梱DLLを直接C ABIで呼び、縦線2fixtureのPreserve / Logical両方で20行にわたる一定の幅・位置・連続性を確認。Preserveは生成済みfixtureの全画素とも一致。成果物は`app/build/windows/x64/runner/Release/`です。
 
-同じhouse画像を旧`2b2a967`／新Release同梱DLLへ渡し、warm-up後に実行順を交互にして各5回計測した中央値（decode〜PNG encode）:
+同じhouse画像を旧`54467e9`／新Release同梱DLLへ渡し、warm-up後に実行順を交互にして各5回計測した中央値（decode〜PNG encode）:
 
 | 入力・設定 | 直前版 | 縦線改善後 |
 | --- | ---: | ---: |
@@ -132,14 +160,14 @@
 
 - `line-heavy`のAutoは**12×12セル（P=4）→48×48セル（P=1）**。1px線の太さと位置を保持し、参照と異なる画素数は566→0。1/2/4倍、斜線の向き違い、Preserve / Logicalの両方を全画素比較しています。
 - Preserveは元寸法・整数セル・単色矩形を維持。Logicalは元画像上の整数区間で幅を評価し、非整除の横長／縦長入力でも座標対応を確認。補間・anti-aliasingは追加していません。
-- 既存houseのAutoは32×32・11色、Manualは弱24色／強20色。3種類のPNGは直前版`672740c`とバイト単位で一致。building-like / flat-with-noiseとManualの線fixtureもPNGは不変。JSON reportと比較資料を再生成しました。
+- 既存houseのAutoは32×32・11色、Manualは弱24色／強20色。3種類のPNGは直前版`f999288`とバイト単位で一致。building-like / flat-with-noiseとManualの線fixtureもPNGは不変。JSON reportと比較資料を再生成しました。
 - `cargo test --release --locked --manifest-path core/Cargo.toml`: **31件成功**。追加3件は線幅の拡大／縮小／消失、非整除座標、Autoの幅と位置。既存の外形・細線・小形状・単独ノイズ・単色セル・両出力モード・決定論性の回帰も成功。
 - `cargo clippy --release --locked --manifest-path core/Cargo.toml --all-targets -- -D warnings`、`cargo fmt --manifest-path core/Cargo.toml --check`、`flutter analyze --no-pub`: **成功、指摘なし**。
 - Windows FFI統合テストと`flutter build windows --release --no-pub`: **成功**。全候補の追加JSON指標を読み取り、preview・保存・設定変更後の再変換を確認。Release同梱DLLを直接C ABIで呼び、Autoの採用グリッド・追加指標・生成PNGが最新fixtureと一致することも検証。
 
 旧／新のWindows Release同梱DLLを同じプロセスでwarm-up後に各5回、実行順を交互にして計測した中央値（decode〜PNG encode）:
 
-| 入力・設定 | 直前版`672740c` | 線幅保護追加後 |
+| 入力・設定 | 直前版`f999288` | 線幅保護追加後 |
 | --- | ---: | ---: |
 | 192×192・Auto Logical | 40.4ms | 40.0ms |
 | 1254×1254・Auto Logical | 152.6ms | 148.8ms |
@@ -166,7 +194,7 @@ Windows 11 x64 / Flutter 3.47.0 / Dart 3.13.0 / Rust 1.97.1。Rust core中心の
 
 ### 合成fixtureでの比較
 
-`samples/shape/`にbuilding-like / line-heavy / flat-with-noiseの入力、Manual / AutoのPNGとJSONを追加。同じ解像度・Grid 48・Colors 32・Smoothing 3・Edge 2で旧版`9f081f1`と比較しました。
+`samples/shape/`にbuilding-like / line-heavy / flat-with-noiseの入力、Manual / AutoのPNGとJSONを追加。同じ解像度・Grid 48・Colors 32・Smoothing 3・Edge 2で旧版`43ff001`と比較しました。
 
 | 項目 | 旧版 | Shape中 |
 | --- | ---: | ---: |
@@ -248,7 +276,7 @@ Windows x64 / Flutter 3.47.0 / Dart 3.13.0 / Rust 1.97.1。新規依存なし。
 - CLIは省略時Preserve、`--output preserve|logical`、既存オプションとの併用、help、JSON report、不正値／値欠落／非整除Gridの拒否、既存ファイルの上書き防止を検証。
 - `cargo clippy --locked --manifest-path core/Cargo.toml --all-targets -- -D warnings`: **指摘なし**。
 - `flutter analyze --no-pub`: **指摘なし**。`flutter test --no-pub`: **成功**。390×844 / 1280×800でOutputの初期値・切替・初期操作の無効化を確認。検証中に発見したOutput選択欄の横はみ出しは修正し、再検証でoverflowなし。
-- `flutter test integration_test/conversion_test.dart -d windows --no-pub --dart-define=SAMPLE_PATH=C:/Users/Daiki/Documents/PixelStrict/pixel-strict/samples/house-pseudo.png`: **成功**。Preserveの192×192 PNG（32×32セル・6px）を実画像ヘッダとConversionResultの両方で検証。Logicalの32×32、保存バイト列、再現性、モード変更による古い結果の無効化、Manualのpitch表示・非整除エラー表示、両側の同期ズーム／パン、再変換後の表示位置維持も確認。
+- `flutter test integration_test/conversion_test.dart -d windows --no-pub --dart-define=SAMPLE_PATH=C:/absolute/path/samples/house-pseudo.png`: **成功**。Preserveの192×192 PNG（32×32セル・6px）を実画像ヘッダとConversionResultの両方で検証。Logicalの32×32、保存バイト列、再現性、モード変更による古い結果の無効化、Manualのpitch表示・非整除エラー表示、両側の同期ズーム／パン、再変換後の表示位置維持も確認。
 - `cargo build --release --locked --manifest-path core/Cargo.toml`、`flutter build windows --release --no-pub`: **成功**。Release CLIで1254×1254・Grid 418 / 627 / AutoのPreserve、Grid 418のLogical、Grid 314の拒否を確認。Windows Releaseに同梱された`pixelstrict_core.dll`も直接C ABIを呼び出し、未指定時Preserve・実PNG 192×192・pitch 6を確認。
 - Windows成果物: `app/build/windows/x64/runner/Release/`、CLI: `core/target/release/pixelstrict.exe`。既存`output/`のMVP ZIP / APKは更新せず、Git対象にも含めていません。
 

@@ -16,9 +16,6 @@ fn options(width: u32) -> Options {
         ..logical()
     }
 }
-fn decoded(bytes: &[u8]) -> RgbaImage {
-    image::load_from_memory(bytes).unwrap().to_rgba8()
-}
 
 #[test]
 fn candidates_include_integer_divisors() {
@@ -193,10 +190,31 @@ fn ffi_reports_error_and_owns_buffers() {
         assert!(String::from_utf8_lossy(bytes).contains("error"));
         assert_eq!(ps_result_png_len(result), 0);
         ps_result_free(result);
+        assert!(ps_alloc(0).is_null());
+        assert!(ps_alloc(pixelstrict_core::MAX_INPUT_BYTES + 1).is_null());
         let data = ps_alloc(8);
         assert!(!data.is_null());
         ps_dealloc(data, 8);
     }
+}
+
+#[test]
+fn median_uses_original_rows_and_skips_transparent_neighbors() {
+    let white = Rgba([255; 4]);
+    let black = Rgba([0, 0, 0, 255]);
+    let clear = Rgba([0; 4]);
+    let pixels = [white, black, white, black, clear, black, white];
+    let input = RgbaImage::from_fn(1, 7, |_, y| pixels[y as usize]);
+    let result = convert(
+        &encode(&input),
+        &Options {
+            median: true,
+            ..options(1)
+        },
+    )
+    .unwrap();
+    let expected = [white, white, black, white, clear, white, white];
+    assert!(decoded(&result.png).pixels().copied().eq(expected));
 }
 
 #[test]

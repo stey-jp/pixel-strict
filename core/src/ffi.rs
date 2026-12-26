@@ -22,7 +22,12 @@ pub extern "C" fn ps_alloc(len: usize) -> *mut u8 {
     if len == 0 || len > MAX_INPUT_BYTES {
         return ptr::null_mut();
     }
-    Box::into_raw(vec![0u8; len].into_boxed_slice()) as *mut u8
+    let mut buffer = Vec::new();
+    if buffer.try_reserve_exact(len).is_err() {
+        return ptr::null_mut();
+    }
+    buffer.resize(len, 0u8);
+    Box::into_raw(buffer.into_boxed_slice()) as *mut u8
 }
 
 /// # Safety

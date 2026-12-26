@@ -6,17 +6,27 @@ description = "Deterministic pseudo-pixel art reconstruction, independent of any
 
 [lib]
 name = "pixelstrict_core"
-crate-type = ["rlib", "cdylib", "staticlib"]
+# Flutter links dynamically. Use cargo rustc --crate-type staticlib separately.
+crate-type = ["rlib", "cdylib"]
 
 [[bin]]
 name = "pixelstrict"
 path = "src/main.rs"
 
 [dependencies]
-image = { version = "0.25.8", default-features = false, features = ["png", "jpeg", "webp"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 
 [profile.release]
-lto = "thin"
+lto = "fat"
 codegen-units = 1
+strip = "symbols"
+
+[profile.release.package."*"]
+opt-level = "s"
+
+# Build only the static archive in this profile so LTO can discard Rust APIs.
+[profile.compact]
+inherits = "release"
+opt-level = "s"

@@ -1,6 +1,6 @@
-#[path = "../tests/common/mod.rs"]
-mod common;
-use common::*;
+#[path = "../tests/common/fixtures.rs"]
+mod fixtures;
+use fixtures::*;
 use pixelstrict_core::{Options, OutputMode, convert};
 use std::{env, fs, path::PathBuf};
 
@@ -8,9 +8,9 @@ fn main() {
     let dir = PathBuf::from(env::args_os().nth(1).unwrap_or_else(|| "../samples".into()));
     fs::create_dir_all(&dir).unwrap();
     let reference = house();
-    let input = noisy(&reference, 6);
+    let input = encode(&noisy(&reference, 6));
     fs::write(dir.join("house-reference.png"), encode(&reference)).unwrap();
-    fs::write(dir.join("house-pseudo.png"), encode(&input)).unwrap();
+    fs::write(dir.join("house-pseudo.png"), &input).unwrap();
     // Keep reference comparisons at one pixel per logical cell.
     let logical = Options {
         output_mode: OutputMode::Logical,
@@ -37,7 +37,7 @@ fn main() {
             },
         ),
     ] {
-        let result = convert(&encode(&input), &options).unwrap();
+        let result = convert(&input, &options).unwrap();
         fs::write(dir.join(format!("house-{name}.png")), &result.png).unwrap();
         fs::write(
             dir.join(format!("house-{name}.json")),

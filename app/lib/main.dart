@@ -1,12 +1,15 @@
 import 'dart:io';
+import 'dart:typed_data' show BytesBuilder;
 import 'dart:ui' as ui;
 
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'converter.dart';
+
+part 'preview.dart';
 
 const _background = Color(0xff111515);
 const _panel = Color(0xff1b2020);
@@ -79,10 +82,13 @@ class _WorkbenchState extends State<Workbench> {
   int _width = 0, _height = 0;
   ConversionResult? _result;
   bool _busy = false, _dragging = false, _manual = false, _median = false;
+  bool _removeBackground = false, _trim = false;
   int _colors = 0, _smoothing = 2, _edge = 2, _shape = 2;
   OutputMode _outputMode = OutputMode.preserve;
   String? _error;
   String _activity = '';
+  String get _outputName =>
+      '${_name.replaceFirst(RegExp(r'\.[^.]+$'), '')}-strict.png';
 
   @override
   void initState() {
@@ -96,18 +102,32 @@ class _WorkbenchState extends State<Workbench> {
 
   @override
   void dispose() {
+    _evict(_source);
+    _evict(_result?.png);
     _gridController.dispose();
     _previewController.dispose();
     super.dispose();
   }
 
+  // Keep Flutter's global image cache from holding earlier full-size previews.
+  void _evict(Uint8List? bytes) {
+    if (bytes != null) {
+      PaintingBinding.instance.imageCache.evict(MemoryImage(bytes));
+    }
+  }
+
+  void _setResult(ConversionResult? result) {
+    _evict(_result?.png);
+    _result = result;
+  }
+
   void _change(VoidCallback update) => setState(() {
     update();
-    _result = null;
+    _setResult(null);
     _error = null;
   });
   Future<void> _guard(String activity, Future<void> Function() action) async {
-    if (_busy) return;
+    if (!mounted || _busy) return;
     setState(() {
       _busy = true;
       _error = null;
@@ -130,10 +150,16 @@ class _WorkbenchState extends State<Workbench> {
     }
   }
 
-  Future<void> _accept(Uint8List bytes, String name) async {
-    if (bytes.isEmpty || bytes.length > maxInputBytes) {
-      throw const ImageConversionException('64 MiB以下の画像を選択してください。');
+  Future<void> _accept(Stream<List<int>> stream, String name) async {
+    // The picker can return an unknown length and a local file can grow.
+    final bufferBytes = BytesBuilder(copy: false);
+    await for (final chunk in stream) {
+      if (chunk.isEmpty) continue;
+      validateInputLength(bufferBytes.length + chunk.length);
+      bufferBytes.add(chunk);
     }
+    final bytes = bufferBytes.takeBytes();
+    validateInputLength(bytes.length);
     final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
     ui.ImageDescriptor? descriptor;
     try {
@@ -149,13 +175,13 @@ class _WorkbenchState extends State<Workbench> {
         throw const ImageConversionException('画像上限は各辺8192px・合計16メガピクセルです。');
       }
       if (!mounted) return;
-      setState(() {
+      _change(() {
         _previewController.value = Matrix4.identity();
+        _evict(_source);
         _source = bytes;
-        _name = name;
+        _name = name.split(RegExp(r'[/\\]')).last;
         _width = width;
         _height = height;
-        _result = null;
       });
     } finally {
       descriptor?.dispose();
@@ -168,10 +194,8 @@ class _WorkbenchState extends State<Workbench> {
       throw const ImageConversionException('PNG・JPEG・WebP画像を選んでください。');
     }
     final file = File(path);
-    if (await file.length() > maxInputBytes) {
-      throw const ImageConversionException('64 MiB以下の画像を選択してください。');
-    }
-    await _accept(await file.readAsBytes(), path.split(RegExp(r'[/\\]')).last);
+    validateInputLength(await file.length());
+    await _accept(file.openRead(), path);
   });
 
   Future<void> _pick() => _guard('画像を読み込み中', () async {
@@ -180,11 +204,8 @@ class _WorkbenchState extends State<Workbench> {
       allowedExtensions: ['png', 'jpg', 'jpeg', 'webp'],
     );
     if (file == null) return;
-    final length = await file.length();
-    if (length != null && length > maxInputBytes) {
-      throw const ImageConversionException('64 MiB以下の画像を選択してください。');
-    }
-    await _accept(await file.readAsBytes(), file.name);
+    validateInputLength(await file.length());
+    await _accept(file.readAsByteStream(), file.name);
   });
 
   Future<void> _convert() => _guard('画像を変換中', () async {
@@ -202,19 +223,21 @@ class _WorkbenchState extends State<Workbench> {
         edgeProtection: _edge,
         shapeProtection: _shape,
         median: _median,
+        removeBackground: _removeBackground,
+        trim: _trim,
       ),
     );
-    if (mounted) setState(() => _result = result);
+    if (mounted) setState(() => _setResult(result));
   });
 
   Future<void> _save() => _guard('PNGを保存中', () async {
     final result = _result!;
-    final base = _name.replaceFirst(RegExp(r'\.[^.]+$'), '');
     final uri = await FilePicker.saveFile(
       dialogTitle: 'Strict PNGを保存',
-      fileName: '$base-strict.png',
-      type: FileType.custom,
-      allowedExtensions: ['png'],
+      fileName: _outputName,
+      mimeType: 'image/png',
+      windowsOptions: const WindowsOptions(saveExtensions: ['png']),
+      darwinOptions: const DarwinOptions(saveExtensions: ['png']),
       bytes: result.png,
     );
     if (uri != null && mounted) {
@@ -230,91 +253,94 @@ class _WorkbenchState extends State<Workbench> {
         children: [
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
-            child: LayoutBuilder(
-              builder: (context, constraints) => Row(
-                children: [
-                  const _PixelMark(),
-                  const SizedBox(width: 12),
-                  const Expanded(
-                    child: Text(
-                      'PixelStrict',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 23,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: -0.7,
-                      ),
+            child: Row(
+              children: [
+                const _PixelMark(),
+                const SizedBox(width: 12),
+                const Expanded(
+                  child: Text(
+                    'PixelStrict',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 23,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.7,
                     ),
                   ),
-                  FutureBuilder<String>(
-                    future: _version,
-                    builder: (context, snapshot) => Text(
-                      snapshot.hasData ? 'v${snapshot.data}' : '',
-                      key: const Key('appVersion'),
-                      style: const TextStyle(color: _muted, fontSize: 11),
-                    ),
+                ),
+                FutureBuilder<String>(
+                  future: _version,
+                  builder: (context, snapshot) => Text(
+                    snapshot.hasData ? 'v${snapshot.data}' : '',
+                    key: const Key('appVersion'),
+                    style: const TextStyle(color: _muted, fontSize: 11),
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
           const Divider(height: 1),
-          Expanded(
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                if (constraints.maxWidth >= 1000) {
-                  return Row(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      SizedBox(
-                        width: 292,
-                        child: Column(
-                          children: [
-                            Expanded(
-                              child: SingleChildScrollView(
-                                key: const Key('settingsScroll'),
-                                padding: const EdgeInsets.all(24),
-                                child: _settings(),
-                              ),
-                            ),
-                            _actions(),
-                          ],
-                        ),
-                      ),
-                      const VerticalDivider(width: 1),
-                      Expanded(
-                        child: Padding(
-                          padding: const EdgeInsets.all(28),
-                          child: _workspace(true),
-                        ),
-                      ),
-                    ],
-                  );
-                }
-                return SingleChildScrollView(
-                  key: const Key('workbenchScroll'),
-                  padding: const EdgeInsets.all(20),
-                  child: Column(
-                    children: [
-                      _workspace(false),
-                      const SizedBox(height: 28),
-                      _settings(),
-                    ],
-                  ),
-                );
-              },
-            ),
-          ),
-          LayoutBuilder(
-            builder: (context, constraints) => constraints.maxWidth < 1000
-                ? _actions(horizontal: true)
-                : const SizedBox.shrink(),
-          ),
+          Expanded(child: LayoutBuilder(builder: _body)),
         ],
       ),
     ),
   );
+
+  Widget _body(BuildContext context, BoxConstraints constraints) {
+    if (constraints.maxWidth < 1000) {
+      return Column(
+        children: [
+          Expanded(
+            child: SingleChildScrollView(
+              key: const Key('workbenchScroll'),
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                children: [
+                  _workspace(false),
+                  const SizedBox(height: 28),
+                  _settings(),
+                ],
+              ),
+            ),
+          ),
+          _actions(horizontal: true),
+        ],
+      );
+    }
+    final workspace = Padding(
+      padding: const EdgeInsets.all(28),
+      child: _workspace(true),
+    );
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SizedBox(
+          width: 292,
+          child: Column(
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  key: const Key('settingsScroll'),
+                  padding: const EdgeInsets.all(24),
+                  child: _settings(),
+                ),
+              ),
+              _actions(),
+            ],
+          ),
+        ),
+        const VerticalDivider(width: 1),
+        Expanded(
+          child: constraints.maxHeight < 360
+              ? SingleChildScrollView(
+                  child: SizedBox(height: 360, child: workspace),
+                )
+              : workspace,
+        ),
+      ],
+    );
+  }
 
   Widget _settings() => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -344,15 +370,25 @@ class _WorkbenchState extends State<Workbench> {
         onChanged: _busy ? null : (v) => _change(() => _outputMode = v!),
       ),
       if (_outputMode == OutputMode.preserve)
-        const Padding(
-          padding: EdgeInsets.only(top: 8),
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
           child: Text(
-            '元のサイズを保つため、セル幅は画像の両辺を割り切る整数に限られます。'
-            '粒度が合わない場合はLogical pixelsを選んでください。',
-            key: Key('outputHint'),
-            style: TextStyle(color: _muted, fontSize: 12),
+            _trim
+                ? '元のセル幅を保ち、透明な余白の分だけ出力サイズを縮めます。'
+                : '元のサイズを保つため、セル幅は画像の両辺を割り切る整数に限られます。'
+                      '粒度が合わない場合はLogical pixelsを選んでください。',
+            key: const Key('outputHint'),
+            style: const TextStyle(color: _muted, fontSize: 12),
           ),
         ),
+      const SizedBox(height: 12),
+      _toggle(
+        '背景を自動透過',
+        '画像の端からつながる単色に近い背景を削除',
+        _removeBackground,
+        (v) => _removeBackground = v,
+      ),
+      _toggle('透明な余白をトリミング', '変換後の上下左右の余白をセル単位でカット', _trim, (v) => _trim = v),
       const SizedBox(height: 24),
       _label('Grid', '正規グリッドの解像度'),
       SegmentedButton<bool>(
@@ -402,22 +438,28 @@ class _WorkbenchState extends State<Workbench> {
       _strength(_edge, (n) => _edge = n),
       const SizedBox(height: 24),
       _label('Shape protection', '外形・細線・小さな形を保持'),
-      KeyedSubtree(
-        key: const Key('shapeProtection'),
-        child: _strength(_shape, (n) => _shape = n),
-      ),
+      _strength(_shape, (n) => _shape = n, key: const Key('shapeProtection')),
       const SizedBox(height: 20),
-      SwitchListTile(
-        contentPadding: EdgeInsets.zero,
-        title: const Text('Median', style: TextStyle(fontSize: 14)),
-        subtitle: Text(
-          _median ? '1px · 軽い前処理' : 'Off · 細部を優先',
-          style: const TextStyle(color: _muted, fontSize: 12),
-        ),
-        value: _median,
-        onChanged: _busy ? null : (v) => _change(() => _median = v),
+      _toggle(
+        'Median',
+        _median ? '1px · 軽い前処理' : 'Off · 細部を優先',
+        _median,
+        (v) => _median = v,
       ),
     ],
+  );
+
+  Widget _toggle(
+    String title,
+    String hint,
+    bool value,
+    ValueChanged<bool> update,
+  ) => SwitchListTile(
+    contentPadding: EdgeInsets.zero,
+    title: Text(title, style: const TextStyle(fontSize: 14)),
+    subtitle: Text(hint, style: const TextStyle(color: _muted, fontSize: 12)),
+    value: value,
+    onChanged: _busy ? null : (v) => _change(() => update(v)),
   );
 
   Widget _actions({bool horizontal = false}) {
@@ -479,8 +521,9 @@ class _WorkbenchState extends State<Workbench> {
       ],
     ),
   );
-  Widget _strength(int value, void Function(int) update) =>
+  Widget _strength(int value, ValueChanged<int> update, {Key? key}) =>
       SegmentedButton<int>(
+        key: key,
         segments: const [
           ButtonSegment(value: 1, label: Text('弱')),
           ButtonSegment(value: 2, label: Text('中')),
@@ -536,7 +579,10 @@ class _WorkbenchState extends State<Workbench> {
           Padding(
             padding: const EdgeInsets.only(top: 14),
             child: Text(
-              '${_result!.width} × ${_result!.height} px  ·  ${_result!.colorCount} colors\nGrid ${_result!.gridWidth} × ${_result!.gridHeight} cells / ${_result!.cellPitch}px\n${_result!.milliseconds.toStringAsFixed(0)} ms  ·  ${(_result!.report['candidates'] as List).length}候補を評価',
+              '${_result!.width} × ${_result!.height} px  ·  ${_result!.colorCount} colors\n'
+              'Grid ${_result!.gridWidth} × ${_result!.gridHeight} cells / ${_result!.cellPitch}px\n'
+              '${_result!.milliseconds.toStringAsFixed(0)} ms  ·  ${(_result!.report['candidates'] as List).length}候補を評価'
+              "${_result!.report['background_pixels_removed'] == 0 ? '  ·  背景を検出できませんでした' : ''}",
               key: const Key('resultInfo'),
               style: const TextStyle(color: _accent, fontSize: 13),
             ),
@@ -618,143 +664,18 @@ class _WorkbenchState extends State<Workbench> {
           ? '変換待ち'
           : '${_result!.width} × ${_result!.height} px',
       bytes: _result?.png,
-      name: '${_name.replaceFirst(RegExp(r'\.[^.]+$'), '')}-strict.png',
+      name: _outputName,
       accent: true,
     );
-    return wide
-        ? Row(
-            children: [
-              Expanded(child: before),
-              const SizedBox(width: 16),
-              Expanded(child: after),
-            ],
-          )
-        : Column(
-            children: [
-              Expanded(child: before),
-              const SizedBox(height: 16),
-              Expanded(child: after),
-            ],
-          );
-  }
-}
-
-class _Preview extends StatelessWidget {
-  const _Preview({
-    required this.controller,
-    required this.title,
-    required this.subtitle,
-    required this.bytes,
-    required this.name,
-    this.accent = false,
-  });
-  final String title, subtitle, name;
-  final TransformationController controller;
-  final Uint8List? bytes;
-  final bool accent;
-  @override
-  Widget build(BuildContext context) => Container(
-    clipBehavior: Clip.antiAlias,
-    decoration: BoxDecoration(
-      border: Border.all(color: _line),
-      borderRadius: BorderRadius.circular(10),
-    ),
-    child: Column(
+    return Flex(
+      direction: wide ? Axis.horizontal : Axis.vertical,
       children: [
-        Container(
-          color: _panel,
-          padding: const EdgeInsets.all(14),
-          child: Row(
-            children: [
-              Text(
-                title,
-                style: TextStyle(
-                  fontSize: 11,
-                  letterSpacing: 1.5,
-                  fontWeight: FontWeight.bold,
-                  color: accent ? _accent : _muted,
-                ),
-              ),
-              const Spacer(),
-              Text(
-                subtitle,
-                style: const TextStyle(fontSize: 11, color: _muted),
-              ),
-            ],
-          ),
-        ),
-        Expanded(
-          child: CustomPaint(
-            painter: _Checkerboard(),
-            child: SizedBox.expand(
-              child: bytes == null
-                  ? const Center(
-                      child: Text(
-                        '変換すると、ここに表示されます',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(color: _muted, fontSize: 12),
-                      ),
-                    )
-                  : InteractiveViewer(
-                      key: ValueKey(bytes),
-                      transformationController: controller,
-                      minScale: 1,
-                      maxScale: 32,
-                      child: Center(
-                        child: Image.memory(
-                          bytes!,
-                          width: double.infinity,
-                          height: double.infinity,
-                          fit: BoxFit.contain,
-                          filterQuality: FilterQuality.none,
-                          isAntiAlias: false,
-                          semanticLabel: '$title $name',
-                          errorBuilder: (_, _, _) =>
-                              const Text('プレビューを表示できません'),
-                        ),
-                      ),
-                    ),
-            ),
-          ),
-        ),
-        Container(
-          width: double.infinity,
-          color: _panel,
-          padding: const EdgeInsets.all(12),
-          child: Text(
-            name,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(color: _muted, fontSize: 10),
-          ),
-        ),
+        Expanded(child: before),
+        const SizedBox.square(dimension: 16),
+        Expanded(child: after),
       ],
-    ),
-  );
-}
-
-class _Checkerboard extends CustomPainter {
-  @override
-  void paint(Canvas canvas, Size size) {
-    canvas.drawRect(
-      Offset.zero & size,
-      Paint()..color = const Color(0xff171c1b),
     );
-    final paint = Paint()..color = const Color(0xff202625);
-    for (var y = 0; y < size.height; y += 16) {
-      for (var x = 0; x < size.width; x += 16) {
-        if ((x ~/ 16 + y ~/ 16).isEven) {
-          canvas.drawRect(
-            Rect.fromLTWH(x.toDouble(), y.toDouble(), 16, 16),
-            paint,
-          );
-        }
-      }
-    }
   }
-
-  @override
-  bool shouldRepaint(_Checkerboard oldDelegate) => false;
 }
 
 class _PixelMark extends StatelessWidget {

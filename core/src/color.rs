@@ -36,11 +36,13 @@ pub struct Quantized {
     // Pre-quantization brightness guides geometry without retaining RGBA input.
     pub source_luma: Vec<u8>,
     pub distances: [[f32; 32]; 32],
+    pub shades: [u32; 32],
 }
 
 // Fixed-order histogram + deterministic farthest-point seeds; no random state.
 pub fn quantize(image: &RgbaImage, requested: Option<u8>) -> Quantized {
-    let mut bins = vec![[0u64; 4]; 32768];
+    // Even a full bin plus rounding fits at the 2^24 pixel limit.
+    let mut bins = vec![[0u32; 4]; 32768];
     let mut transparent = false;
     for p in image.pixels() {
         if p[3] == 0 {
@@ -50,7 +52,7 @@ pub fn quantize(image: &RgbaImage, requested: Option<u8>) -> Quantized {
         let b = &mut bins[bin(&p.0)];
         b[0] += 1;
         for c in 0..3 {
-            b[c + 1] += p[c] as u64;
+            b[c + 1] += p[c] as u32;
         }
     }
     let entries: Vec<_> = bins
@@ -62,7 +64,8 @@ pub fn quantize(image: &RgbaImage, requested: Option<u8>) -> Quantized {
             (i, b[0] as f64, rgb, lab(rgb))
         })
         .collect();
-    let mut centers: Vec<Lab> = Vec::new();
+    drop(bins);
+    let mut centers = Vec::with_capacity(32);
     if let Some(first) = entries
         .iter()
         .max_by(|a, b| a.1.total_cmp(&b.1).then_with(|| b.0.cmp(&a.0)))
@@ -70,15 +73,16 @@ pub fn quantize(image: &RgbaImage, requested: Option<u8>) -> Quantized {
         centers.push(first.3);
     }
     let max_colors = requested.unwrap_or(32) as usize - usize::from(transparent);
+    let mut closest = vec![f32::MAX; entries.len()];
     while centers.len() < max_colors.min(entries.len()) {
+        // Only the newest seed can improve a bin's previous minimum.
+        let seed = *centers.last().unwrap();
         let next = entries
             .iter()
-            .map(|e| {
-                let d = centers
-                    .iter()
-                    .map(|c| distance(*c, e.3))
-                    .fold(f32::MAX, f32::min);
-                (e, d, d as f64 * e.1.sqrt())
+            .zip(&mut closest)
+            .map(|(e, d)| {
+                *d = d.min(distance(seed, e.3));
+                (e, *d, *d as f64 * e.1.sqrt())
             })
             .max_by(|a, b| a.2.total_cmp(&b.2).then_with(|| b.0.0.cmp(&a.0.0)));
         let Some((e, d, _)) = next else { break };
@@ -96,11 +100,12 @@ pub fn quantize(image: &RgbaImage, requested: Option<u8>) -> Quantized {
         centers
             .iter()
             .enumerate()
-            .min_by(|a, b| distance(p, *a.1).total_cmp(&distance(p, *b.1)))
+            .map(|(i, &c)| (i, distance(p, c)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
             .map_or(0, |(i, _)| i)
     };
     for _ in 0..8 {
-        let mut sums = vec![[0.0f64; 4]; centers.len()];
+        let mut sums = [[0.0f64; 4]; 32];
         for e in &entries {
             let s = &mut sums[nearest(e.3, &centers)];
             s[3] += e.1;
@@ -108,10 +113,16 @@ pub fn quantize(image: &RgbaImage, requested: Option<u8>) -> Quantized {
                 *value += e.3[c] as f64 * e.1;
             }
         }
+        let mut changed = false;
         for (c, s) in centers.iter_mut().zip(sums) {
             if s[3] > 0.0 {
-                *c = [0, 1, 2].map(|i| (s[i] / s[3]) as f32);
+                let next = [0, 1, 2].map(|i| (s[i] / s[3]) as f32);
+                changed |= *c != next;
+                *c = next;
             }
+        }
+        if !changed {
+            break;
         }
     }
     let offset = usize::from(transparent);
@@ -144,6 +155,7 @@ pub fn quantize(image: &RgbaImage, requested: Option<u8>) -> Quantized {
     }
     let labs: Vec<_> = colors.iter().map(|c| lab([c[0], c[1], c[2]])).collect();
     let mut distances = [[0.0; 32]; 32];
+    let mut shades = [0; 32];
     for a in 0..colors.len() {
         for b in 0..colors.len() {
             distances[a][b] = if colors[a][3] != colors[b][3] {
@@ -151,6 +163,9 @@ pub fn quantize(image: &RgbaImage, requested: Option<u8>) -> Quantized {
             } else {
                 distance(labs[a], labs[b])
             };
+            if distances[a][b] <= 0.02 {
+                shades[a] |= 1 << b;
+            }
         }
     }
     let labels = image
@@ -165,5 +180,6 @@ pub fn quantize(image: &RgbaImage, requested: Option<u8>) -> Quantized {
             .map(|p| ((77 * p[0] as u32 + 150 * p[1] as u32 + 29 * p[2] as u32) >> 8) as u8)
             .collect(),
         distances,
+        shades,
     }
 }

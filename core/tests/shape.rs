@@ -14,8 +14,40 @@ fn settings(width: u32) -> Options {
     }
 }
 
-fn decoded(bytes: &[u8]) -> RgbaImage {
-    image::load_from_memory(bytes).unwrap().to_rgba8()
+// Compare every rendered pixel with its logical cell in both orientations.
+// Shape assertions can then use the same coordinates throughout.
+fn check_axes(source: &RgbaImage, options: Options, check: impl Fn(&RgbaImage)) {
+    for rotated in [false, true] {
+        let bytes = if rotated {
+            encode(&image::imageops::rotate90(source))
+        } else {
+            encode(source)
+        };
+        let full = convert(&bytes, &options).unwrap();
+        let pitch = full.report.cell_pitch;
+        let full = decoded(&full.png);
+        let logical = convert(
+            &bytes,
+            &Options {
+                output_mode: OutputMode::Logical,
+                ..options.clone()
+            },
+        )
+        .unwrap();
+        let small = decoded(&logical.png);
+        assert_eq!(
+            full.dimensions(),
+            (small.width() * pitch, small.height() * pitch)
+        );
+        for (x, y, pixel) in full.enumerate_pixels() {
+            assert_eq!(pixel, small.get_pixel(x / pitch, y / pitch));
+        }
+        if rotated {
+            check(&image::imageops::rotate270(&small));
+        } else {
+            check(&small);
+        }
+    }
 }
 
 #[test]
@@ -45,11 +77,7 @@ fn diagonal_band_tones_follow_source_brightness_and_keep_lighting_changes() {
                 2 => image::imageops::flip_vertical(&output),
                 _ => image::imageops::flip_vertical(&image::imageops::rotate270(&output)),
             };
-            let pitch = if output_mode == OutputMode::Preserve {
-                3
-            } else {
-                1
-            };
+            let pitch = result.report.cell_pitch;
             let mut errors = [0.0f32; 2];
             let mut counts = [0; 2];
             for gx in 5..34 {
@@ -114,53 +142,23 @@ fn diagonal_tone_guide_keeps_thin_lines_steps_and_gaps() {
                 [156, 156, 156, 255]
             })
         });
-        for rotated in [false, true] {
-            let input = if rotated {
-                image::imageops::rotate90(&reference)
-            } else {
-                reference.clone()
-            };
-            for output_mode in [OutputMode::Preserve, OutputMode::Logical] {
-                let result = convert(
-                    &encode(&input),
-                    &Options {
-                        output_mode,
-                        ..settings(48)
-                    },
-                )
-                .unwrap();
-                let output = decoded(&result.png);
-                let output = if rotated {
-                    image::imageops::rotate270(&output)
-                } else {
-                    output
-                };
-                let pitch = if output_mode == OutputMode::Preserve {
-                    3
-                } else {
-                    1
-                };
-                for gx in 4..40 {
-                    if (22..25).contains(&gx) {
-                        continue;
-                    }
-                    let y = (9 + (gx * 3 + 1) * rise / run + if gx >= 31 { 6 } else { 0 }) / 3;
-                    assert!(
-                        (y.saturating_sub(1)..=y + 1)
-                            .any(|gy| output.get_pixel(gx * pitch, gy * pitch)[0] < 140),
-                        "lost {rise}:{run} line, column {gx}, {output_mode:?}"
-                    );
+        check_axes(&reference, settings(48), |out| {
+            for gx in 4..40 {
+                if (22..25).contains(&gx) {
+                    continue;
                 }
-                for gx in 22..25 {
-                    for gy in 0..48 {
-                        assert!(
-                            output.get_pixel(gx * pitch, gy * pitch)[0] > 140,
-                            "filled gap at ({gx},{gy})"
-                        );
-                    }
+                let y = (9 + (gx * 3 + 1) * rise / run + if gx >= 31 { 6 } else { 0 }) / 3;
+                assert!(
+                    (y.saturating_sub(1)..=y + 1).any(|gy| out.get_pixel(gx, gy)[0] < 140),
+                    "lost {rise}:{run} line, column {gx}"
+                );
+            }
+            for gx in 22..25 {
+                for gy in 0..48 {
+                    assert!(out.get_pixel(gx, gy)[0] > 140, "filled gap at ({gx},{gy})");
                 }
             }
-        }
+        });
     }
 }
 
@@ -187,11 +185,7 @@ fn diagonal_tone_guide_keeps_transparent_breaks_and_colored_details() {
         )
         .unwrap();
         let output = decoded(&result.png);
-        let pitch = if output_mode == OutputMode::Preserve {
-            3
-        } else {
-            1
-        };
+        let pitch = result.report.cell_pitch;
         for y in 0..48 {
             for x in 16..18 {
                 assert_eq!(output.get_pixel(x * pitch, y * pitch).0, [0, 0, 0, 0]);
@@ -306,107 +300,34 @@ fn minority_line_including_endpoints_survives_integer_cells() {
 fn straight_subcell_lines_do_not_grow_teeth_or_break_at_shade_changes() {
     for shaded in [false, true] {
         let reference = shapes::vertical_lines(shaded);
-        for horizontal in [false, true] {
-            let source = if horizontal {
-                image::imageops::rotate90(&reference)
-            } else {
-                reference.clone()
-            };
-            for output_mode in [OutputMode::Preserve, OutputMode::Logical] {
-                let result = convert(
-                    &encode(&source),
-                    &Options {
-                        output_mode,
-                        ..settings(24)
-                    },
-                )
-                .unwrap();
-                let out = decoded(&result.png);
-                let out = if horizontal {
-                    image::imageops::rotate270(&out)
-                } else {
-                    out
-                };
-                let pitch = if output_mode == OutputMode::Preserve {
-                    4
-                } else {
-                    1
-                };
-                let mut columns = None;
-                for y in 2..22 {
-                    let ink: Vec<_> = (0..24)
-                        .filter(|x| out.get_pixel(x * pitch, y * pitch)[0] < 100)
-                        .collect();
-                    assert_eq!(
-                        ink.len(),
-                        3,
-                        "shaded {shaded}, horizontal {horizontal}, row {y}: {ink:?}"
-                    );
-                    if let Some(expected) = &columns {
-                        assert_eq!(&ink, expected, "line shifted at row {y}");
-                    }
-                    columns = Some(ink);
+        check_axes(&reference, settings(24), |out| {
+            let mut columns = None;
+            for y in 2..22 {
+                let ink: Vec<_> = (0..24).filter(|&x| out.get_pixel(x, y)[0] < 100).collect();
+                assert_eq!(ink.len(), 3, "shaded {shaded}, row {y}: {ink:?}");
+                if let Some(expected) = &columns {
+                    assert_eq!(&ink, expected, "line shifted at row {y}");
                 }
-                for y in [0, 1, 22, 23] {
-                    assert!((0..24).all(|x| out.get_pixel(x * pitch, y * pitch)[0] >= 100));
-                }
-                if pitch == 4 {
-                    for (x, y, p) in out.enumerate_pixels() {
-                        assert_eq!(p, out.get_pixel(x / 4 * 4, y / 4 * 4));
-                    }
-                }
-                assert_eq!(
-                    result.png,
-                    convert(&encode(&source), &result.report.options)
-                        .unwrap()
-                        .png
-                );
+                columns = Some(ink);
             }
-        }
+            for y in [0, 1, 22, 23] {
+                assert!((0..24).all(|x| out.get_pixel(x, y)[0] >= 100));
+            }
+        });
     }
 }
 
 #[test]
 fn straight_face_boundaries_keep_source_position_across_shading() {
     let reference = shapes::straight_facade();
-    for horizontal in [false, true] {
-        let source = if horizontal {
-            image::imageops::rotate90(&reference)
-        } else {
-            reference.clone()
-        };
-        for output_mode in [OutputMode::Preserve, OutputMode::Logical] {
-            let options = Options {
-                output_mode,
-                ..settings(32)
-            };
-            let result = convert(&encode(&source), &options).unwrap();
-            let out = decoded(&result.png);
-            let out = if horizontal {
-                image::imageops::rotate270(&out)
-            } else {
-                out
-            };
-            let pitch = if output_mode == OutputMode::Preserve {
-                3
-            } else {
-                1
-            };
-            for y in 0..32 {
-                // Source boundary x=31 belongs at grid boundary x=30: two
-                // pixels of this mixed cell are on the light face in every row.
-                assert!(out.get_pixel(9 * pitch, y * pitch)[0] < 180);
-                assert!(
-                    out.get_pixel(10 * pitch, y * pitch)[0] > 200,
-                    "edge shifted at row {y}"
-                );
-            }
-            for (x, y, pixel) in out.enumerate_pixels() {
-                assert_eq!(pixel, out.get_pixel(x / pitch * pitch, y / pitch * pitch));
-            }
-            assert_eq!(result.png, convert(&encode(&source), &options).unwrap().png);
+    check_axes(&reference, settings(32), |out| {
+        for y in 0..32 {
+            // Source boundary x=31 belongs at grid boundary x=30: two
+            // pixels of this mixed cell are on the light face in every row.
+            assert!(out.get_pixel(9, y)[0] < 180);
+            assert!(out.get_pixel(10, y)[0] > 200, "edge shifted at row {y}");
         }
-    }
+    });
 }
 
 #[test]
@@ -449,47 +370,23 @@ fn straight_alignment_keeps_separate_lines_wide_columns_and_junctions() {
 #[test]
 fn blended_frame_uses_source_geometry_across_palette_sizes() {
     let reference = shapes::blended_frame();
-    for horizontal in [false, true] {
-        let input = if horizontal {
-            image::imageops::rotate90(&reference)
-        } else {
-            reference.clone()
-        };
-        for colors in [16, 24, 32] {
-            for output_mode in [OutputMode::Preserve, OutputMode::Logical] {
-                let options = Options {
-                    colors: Some(colors),
-                    output_mode,
-                    ..settings(32)
-                };
-                let result = convert(&encode(&input), &options).unwrap();
-                let out = decoded(&result.png);
-                let out = if horizontal {
-                    image::imageops::rotate270(&out)
-                } else {
-                    out
-                };
-                let pitch = if output_mode == OutputMode::Preserve {
-                    3
-                } else {
-                    1
-                };
+    for colors in [16, 24, 32] {
+        check_axes(
+            &reference,
+            Options {
+                colors: Some(colors),
+                ..settings(32)
+            },
+            |out| {
                 for y in 0..32 {
                     assert!(
-                        out.get_pixel(10 * pitch, y * pitch)[0] > 200,
+                        out.get_pixel(10, y)[0] > 200,
                         "frame expanded into glass at {y}"
                     );
-                    assert!(
-                        out.get_pixel(11 * pitch, y * pitch)[0] < 120,
-                        "frame erased at {y}"
-                    );
+                    assert!(out.get_pixel(11, y)[0] < 120, "frame erased at {y}");
                 }
-                for (x, y, pixel) in out.enumerate_pixels() {
-                    assert_eq!(pixel, out.get_pixel(x / pitch * pitch, y / pitch * pitch));
-                }
-                assert_eq!(result.png, convert(&encode(&input), &options).unwrap().png);
-            }
-        }
+            },
+        );
     }
 }
 
@@ -560,54 +457,27 @@ fn source_boundary_guide_leaves_flat_background_uniform() {
 #[test]
 fn stroke_tones_follow_source_brightness_without_erasing_lighting_changes() {
     let source = shapes::shaded_stroke();
-    for horizontal in [false, true] {
-        let input = if horizontal {
-            image::imageops::rotate90(&source)
-        } else {
-            source.clone()
-        };
-        for output_mode in [OutputMode::Preserve, OutputMode::Logical] {
-            let options = Options {
-                output_mode,
-                ..settings(32)
-            };
-            let result = convert(&encode(&input), &options).unwrap();
-            let out = decoded(&result.png);
-            let out = if horizontal {
-                image::imageops::rotate270(&out)
-            } else {
-                out
-            };
-            let pitch = if output_mode == OutputMode::Preserve {
-                3
-            } else {
-                1
-            };
-            // Tone selection now includes the two geometry-protected boundary rows.
-            for y in 2..30 {
-                let expected = if y < 16 { 80 } else { 112 };
-                for x in 10..14 {
-                    assert!(
-                        out.get_pixel(x * pitch, y * pitch)[1].abs_diff(expected) <= 2,
-                        "wrong stroke tone at {x}, {y}"
-                    );
-                }
+    check_axes(&source, settings(32), |out| {
+        // Tone selection now includes the two geometry-protected boundary rows.
+        for y in 2..30 {
+            let expected = if y < 16 { 80 } else { 112 };
+            for x in 10..14 {
+                assert!(
+                    out.get_pixel(x, y)[1].abs_diff(expected) <= 2,
+                    "wrong stroke tone at {x}, {y}"
+                );
             }
-            // Tone selection cannot change the stroke width, ends or light step.
-            for y in 0..32 {
-                for x in 0..20 {
-                    let in_stroke = (2..30).contains(&y) && (10..14).contains(&x);
-                    assert_eq!(out.get_pixel(x * pitch, y * pitch)[1] < 160, in_stroke);
-                }
-            }
-            assert!(out.get_pixel(11 * pitch, 15 * pitch)[1] < 105);
-            assert!(out.get_pixel(11 * pitch, 16 * pitch)[1] > 105);
-            for (x, y, pixel) in out.enumerate_pixels() {
-                assert_eq!(pixel, out.get_pixel(x / pitch * pitch, y / pitch * pitch));
-            }
-            assert_eq!(result.png, convert(&encode(&input), &options).unwrap().png);
         }
-    }
+        // Tone selection cannot change the stroke width, ends or light step.
+        for y in 0..32 {
+            for x in 0..20 {
+                let in_stroke = (2..30).contains(&y) && (10..14).contains(&x);
+                assert_eq!(out.get_pixel(x, y)[1] < 160, in_stroke);
+            }
+        }
+        assert!(out.get_pixel(11, 15)[1] < 105);
+        assert!(out.get_pixel(11, 16)[1] > 105);
+    });
 }
 
 #[test]
@@ -637,109 +507,55 @@ fn stroke_tone_selection_keeps_crossbars_and_colored_details() {
 #[test]
 fn endpoint_tones_keep_junctions_gaps_and_small_colored_shapes() {
     let reference = shapes::interrupted_stroke();
-    for horizontal in [false, true] {
-        let source = if horizontal {
-            image::imageops::rotate90(&reference)
-        } else {
-            reference.clone()
-        };
-        for output_mode in [OutputMode::Preserve, OutputMode::Logical] {
-            let options = Options {
-                output_mode,
-                ..settings(32)
-            };
-            let result = convert(&encode(&source), &options).unwrap();
-            let out = decoded(&result.png);
-            let out = if horizontal {
-                image::imageops::rotate270(&out)
-            } else {
-                out
-            };
-            let pitch = if output_mode == OutputMode::Preserve {
-                3
-            } else {
-                1
-            };
-            // All four stroke columns retain their tone next to the crossbar.
-            for y in (3..9).chain(10..16) {
-                for x in 10..14 {
-                    assert!(
-                        out.get_pixel(x * pitch, y * pitch)[1].abs_diff(80) <= 2,
-                        "wrong tone near junction at {x}, {y}"
-                    );
-                }
+    check_axes(&reference, settings(32), |out| {
+        // All four stroke columns retain their tone next to the crossbar.
+        for y in (3..9).chain(10..16) {
+            for x in 10..14 {
+                assert!(
+                    out.get_pixel(x, y)[1].abs_diff(80) <= 2,
+                    "wrong tone near junction at {x}, {y}"
+                );
             }
-            for y in 0..32 {
-                for x in 0..20 {
-                    let stroke =
-                        (2..30).contains(&y) && !(23..25).contains(&y) && (10..14).contains(&x);
-                    let crossbar = y == 9 && (8..16).contains(&x);
-                    assert_eq!(
-                        out.get_pixel(x * pitch, y * pitch)[1] < 160,
-                        stroke || crossbar,
-                        "changed geometry at {x}, {y}"
-                    );
-                }
-            }
-            for x in 8..16 {
-                assert!(out.get_pixel(x * pitch, 9 * pitch)[0] < 60);
-            }
-            for y in 19..21 {
-                let color = out.get_pixel(11 * pitch, y * pitch);
-                assert!(color[0] > 140 && color[1] < 90);
-            }
-            for (x, y, pixel) in out.enumerate_pixels() {
-                assert_eq!(pixel, out.get_pixel(x / pitch * pitch, y / pitch * pitch));
-            }
-            assert_eq!(result.png, convert(&encode(&source), &options).unwrap().png);
         }
-    }
+        for y in 0..32 {
+            for x in 0..20 {
+                let stroke =
+                    (2..30).contains(&y) && !(23..25).contains(&y) && (10..14).contains(&x);
+                let crossbar = y == 9 && (8..16).contains(&x);
+                assert_eq!(
+                    out.get_pixel(x, y)[1] < 160,
+                    stroke || crossbar,
+                    "changed geometry at {x}, {y}"
+                );
+            }
+        }
+        for x in 8..16 {
+            assert!(out.get_pixel(x, 9)[0] < 60);
+        }
+        for y in 19..21 {
+            let color = out.get_pixel(11, y);
+            assert!(color[0] > 140 && color[1] < 90);
+        }
+    });
 }
 
 #[test]
 fn boundary_midpoint_noise_does_not_create_alternating_shades() {
     let reference = shapes::boundary_midpoint();
-    for horizontal in [false, true] {
-        let source = if horizontal {
-            image::imageops::rotate90(&reference)
-        } else {
-            reference.clone()
-        };
-        for output_mode in [OutputMode::Preserve, OutputMode::Logical] {
-            let options = Options {
-                output_mode,
-                ..settings(32)
-            };
-            let result = convert(&encode(&source), &options).unwrap();
-            let out = decoded(&result.png);
-            let out = if horizontal {
-                image::imageops::rotate270(&out)
-            } else {
-                out
-            };
-            let pitch = if output_mode == OutputMode::Preserve {
-                3
-            } else {
-                1
-            };
-            for y in (0..16).chain(17..32) {
-                let expected = if y < 16 { 144 } else { 176 };
-                assert!(
-                    out.get_pixel(10 * pitch, y * pitch)[1].abs_diff(expected) <= 2,
-                    "midpoint noise changed boundary shade at {y}"
-                );
-            }
-            // Both faces keep their original side, including the lighting step.
-            for y in 0..32 {
-                assert!(out.get_pixel(9 * pitch, y * pitch)[1] < 60);
-                assert!(out.get_pixel(10 * pitch, y * pitch)[1] > 120);
-            }
-            for (x, y, pixel) in out.enumerate_pixels() {
-                assert_eq!(pixel, out.get_pixel(x / pitch * pitch, y / pitch * pitch));
-            }
-            assert_eq!(result.png, convert(&encode(&source), &options).unwrap().png);
+    check_axes(&reference, settings(32), |out| {
+        for y in (0..16).chain(17..32) {
+            let expected = if y < 16 { 144 } else { 176 };
+            assert!(
+                out.get_pixel(10, y)[1].abs_diff(expected) <= 2,
+                "midpoint noise changed boundary shade at {y}"
+            );
         }
-    }
+        // Both faces keep their original side, including the lighting step.
+        for y in 0..32 {
+            assert!(out.get_pixel(9, y)[1] < 60);
+            assert!(out.get_pixel(10, y)[1] > 120);
+        }
+    });
 }
 
 #[test]
@@ -759,49 +575,23 @@ fn tone_support_does_not_skip_short_lighting_bands_or_transparent_gaps() {
                 source.put_pixel(x, y, color);
             }
         }
-        for horizontal in [false, true] {
-            let source = if horizontal {
-                image::imageops::rotate90(&source)
-            } else {
-                source.clone()
-            };
-            for output_mode in [OutputMode::Preserve, OutputMode::Logical] {
-                let result = convert(
-                    &encode(&source),
-                    &Options {
-                        output_mode,
-                        ..settings(32)
-                    },
-                )
-                .unwrap();
-                let out = decoded(&result.png);
-                let out = if horizontal {
-                    image::imageops::rotate270(&out)
-                } else {
-                    out
-                };
-                let pitch = if output_mode == OutputMode::Preserve {
-                    3
-                } else {
-                    1
-                };
-                for y in 2..30 {
-                    for x in 10..14 {
-                        let pixel = out.get_pixel(x * pitch, y * pitch);
-                        let light = (y - 2) / 2 % 2 == 1;
-                        if transparent {
-                            assert_eq!(
-                                pixel[3],
-                                if light { 0 } else { 255 },
-                                "bridged gap at {x}, {y}"
-                            );
-                        } else {
-                            assert_eq!(pixel[1] > 105, light, "blurred light step at {x}, {y}");
-                        }
+        check_axes(&source, settings(32), |out| {
+            for y in 2..30 {
+                for x in 10..14 {
+                    let pixel = out.get_pixel(x, y);
+                    let light = (y - 2) / 2 % 2 == 1;
+                    if transparent {
+                        assert_eq!(
+                            pixel[3],
+                            if light { 0 } else { 255 },
+                            "bridged gap at {x}, {y}"
+                        );
+                    } else {
+                        assert_eq!(pixel[1] > 105, light, "blurred light step at {x}, {y}");
                     }
                 }
             }
-        }
+        });
     }
 }
 

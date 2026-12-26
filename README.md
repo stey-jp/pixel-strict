@@ -2,7 +2,7 @@
 
 AI生成の疑似ピクセルアートを、整数グリッド・1セル1色のPNGへ再構成するローカルアプリです。Flutter UI / Rust core / C ABI FFI。OpenAI API・画像生成・OpenCVは使用しません。
 
-現在のWindows版は **v0.1.10+11**。右上の表示とexeの製品バージョンは`app/pubspec.yaml`の同じ値を使います。修正を配布する際はこのversionを更新して再ビルドしてください。Releaseは`flutter build windows --release`で生成する`app/build/windows/x64/runner/Release/`です。初回MVPの`output/PixelStrict-windows-x64.zip`、`output/PixelStrict-android-arm64-debug.apk`は旧版です。[検証結果](VALIDATION.md)と[比較画像](samples/comparison.png)も参照してください。Windows配布時はexe単体ではなくDLL・dataを含むReleaseフォルダー全体が必要です。
+現在のWindows版は **v0.2.0+12**。右上の表示とexeの製品バージョンは`app/pubspec.yaml`の同じ値を使います。修正を配布する際はこのversionを更新して再ビルドしてください。Releaseは`flutter build windows --release`で生成する`app/build/windows/x64/runner/Release/`です。初回MVPの`output/PixelStrict-windows-x64.zip`、`output/PixelStrict-android-arm64-debug.apk`は旧版です。[検証結果](VALIDATION.md)と[比較画像](samples/comparison.png)も参照してください。Windows配布時はexe単体ではなくDLL・dataを含むReleaseフォルダー全体が必要です。
 
 ## 構成
 
@@ -17,13 +17,17 @@ PixelStrict/
 
 ## Windowsで起動
 
-必要環境: Flutter 3.47 / Dart 3.13以降、Rust 1.97.1、Visual Studio 2022の「C++によるデスクトップ開発」。Rustバージョンと依存lockfileを固定しています。
+必要環境: Flutter 3.50.4 / Dart 3.14.4以降、Rust 1.101.0、Visual Studio 2022の「C++によるデスクトップ開発」。Rustバージョンと依存lockfileを固定しています。
 
 ```powershell
 ./scripts/run-windows.ps1
 # 起動引数で画像を開く
 ./scripts/run-windows.ps1 -ImagePath ./samples/house-pseudo.png
 ```
+
+`./scripts/run-windows.ps1 -LaunchLatest` はチェックアウト中のソース、依存ロック、アセット、Releaseの内容を前回のビルドと照合し、変更や欠落があれば再ビルドしてから起動します。`-BuildOnly` で起動せずに更新できます。デスクトップのショートカットには `powershell.exe -NoProfile -WindowStyle Hidden -File "<プロジェクトの絶対パス>\scripts\run-windows.ps1" -LaunchLatest` を指定します。自動でGitの更新を取得する機能はありません。起動時にビルドスクリプトが動くため、信頼できるチェックアウトで使ってください。
+
+Windows用スクリプトは `%USERPROFILE%\development\flutter-3.50.4` があればそのSDKを使い、それ以外はPATHを参照します。Node.jsを使う補助作業は `.node-version` の26系に統一しています。アプリ自体にはNode.jsは不要です。
 
 通常のFlutterコマンドでもビルドできます。native asset hookがRustをreleaseモードでビルドし、共有ライブラリを同梱します。
 
@@ -36,7 +40,7 @@ flutter build windows --release
 
 Developer Modeが無効でプラグインリンクの作成に失敗する場合、`scripts/windows-plugin-links.ps1`が**プロジェクト内だけ**にjunctionを作成します。その後は`--no-pub`を指定してください。OS設定は変更しません。
 
-`core/rust-toolchain.toml`は全対応ターゲットを宣言しています。Rustupによる他OSの標準ライブラリ取得を避けたい場合は、使用OSのRust 1.97.1をインストール後、`RUSTUP_TOOLCHAIN=1.97.1`をプロセス環境変数に設定してください。実際のクロスビルドには対象の`rustup target add --toolchain 1.97.1 <target>`が必要です。
+`core/rust-toolchain.toml`は全対応ターゲットを宣言しています。Rustupによる他OSの標準ライブラリ取得を避けたい場合は、使用OSのRust 1.101.0をインストール後、`RUSTUP_TOOLCHAIN=1.101.0`をプロセス環境変数に設定してください。実際のクロスビルドには対象の`rustup target add --toolchain 1.101.0 <target>`が必要です。
 
 ## 操作
 
@@ -45,11 +49,16 @@ Developer Modeが無効でプラグインリンクの作成に失敗する場合
 3. Grid: Auto、またはManualで**Grid width（横方向のセル数）**を指定。Preserveでは元画像の両辺を割り切る均等な正方形整数セルのみ使用し、Manualには`418 cells / 3px`のように表示します。Logicalでは従来どおり高さを縦横比から整数に丸めます。
 4. Colors: Auto / 16 / 24 / 32。指定数は透明色を含む上限で、不要な色は追加しません。
 5. Surface smoothing / Edge protection / **Shape protection**を弱・中・強から選択（初期値は中）。Shapeは外形・細線・小形状の保持を調整します。MedianはOff / 半径1px。
-6. 変換後、Before / Afterを比較してPNGを保存。片方をズーム／パンすると、もう片方も同じ倍率・位置に同期します。変換・再変換時は表示位置を保持し、新しい画像を読み込むと全体表示に戻ります。プレビューの拡大表示はNearest Neighborのみ。
+6. 必要に応じて **背景を自動透過** と **透明な余白をトリミング** を選択。どちらも初期値はオフで単独でも使用できます。
+7. 変換後、Before / Afterを比較してPNGを保存。片方をズーム／パンすると、もう片方も同じ倍率・位置に同期します。変換・再変換時は表示位置を保持し、新しい画像を読み込むと全体表示に戻ります。プレビューの拡大表示はNearest Neighborのみ。
 
 変換・保存ボタンは設定のスクロール外に固定しています。横幅1000px以上では左下、それより狭い画面では画面下に表示します。処理時間と評価候補数は画像比較の下、Grid表示の次の行に表示。キャッチフレーズとフッターのステータスバーは廃止しました。
 
 保存PNGは次の2モードから選択できます。
+
+**背景を自動透過** は、画像外周の過半数を占める近似色を探し、外周から上下左右につながる画素を透明にします。RGB各成分の差が基準色から24以内の画素が対象です。閉じた輪郭の内側の同色は残ります。単色に近い背景向けで、複雑な背景やグラデーション、被写体と背景の色が近い画像では意図どおりに分離できない場合があります。候補がない場合や全面が同色の場合は透過処理をスキップします。
+
+**透明な余白をトリミング** は変換後に不透明なセルを囲む最小の長方形を保存します。既に透過済みの画像にも使えます。全透明の場合は切り抜きません。以下はトリミング前のサイズです。
 
 - **Preserve Resolution**（UI: Preserve size、デフォルト）: 元画像と完全に同じwidth / height。決定済みの論理セル色をRustで均等な`P×P`整数矩形へ直接描画します。縮小・拡大APIや補間は使いません。1254×1254・Grid 418なら、3×3pxの単色セルで1254×1254を保存します。
 - **Logical Resolution**（UI: Logical pixels）: 従来の1セル＝出力1px。1254×1254・Grid 418なら418×418、192×192・Grid 32なら32×32を保存します。
@@ -63,17 +72,17 @@ Preserveでは`source_width % P == 0`かつ`source_height % P == 0`が必須で�
 ## 処理設計
 
 1. ヘッダ段階で寸法と形式を検査し、制限付きでdecode。
-2. アルファを二値化。任意の3×3 Medianは同じ不透明領域内だけに適用。
-3. RGB各5bitの重み付きヒストグラムをOKLabへ変換。決定的なfarthest-point初期化＋8回のweighted k-meansで減色。ditheringなし。
+2. アルファを二値化。任意の3×3 Medianは不透明画素だけを対象とし、2行分の作業領域で元の値を保ちながら処理。背景の自動透過を指定した場合は減色前に処理します。
+3. RGB各5bitの重み付きヒストグラムをOKLabへ変換。farthest-point初期化では各色の最短距離を再利用。weighted k-meansは最大8回で、中心が変わらなければ終了します。ditheringなし。
 4. 元画像からセル候補を生成。Preserveは`gcd(width, height)`の全約数を整数pixel pitch候補とし、均等な正方形セルとモード別セル数上限を満たす候補のみ使用します。Logicalは従来どおり非整除寸法も整数区間へ分割。どちらも全入力画素を1回ずつ所属させます。
 5. 微小な色ノイズを抑えた横・縦のOKLab色差投影から境界整合度を求め、上位8候補＋可能なら原寸候補を精査。境界付近の±1pxを評価し、非整数拡大による位置の丸めを許容します。
 6. 占有率・空間共分散・周囲8セルからFLAT / EDGE / DETAIL / UNKNOWN / **LINE**に分類。透明境界と外周につながる面の高コントラスト境界をsilhouette候補にします。1〜2セル幅の線・斜線・端点・曲がり角をLINEとして保護。近似色をまとめた8連結成分で2〜6セルの小形状を保護し、セル内の高コントラストな少数派色も連結性を確認します。
 7. `占有率 + 周囲／エッジの連続性 + LINE／silhouette／小形状ボーナス − 孤立ペナルティ − 不要な色差`で決定。ユーザーのsmoothingにFLAT=1、EDGE=0.10、LINE=0.025、DETAIL=0.035、UNKNOWN=0.10、silhouette=0.015の領域係数を掛けます。単独の近似色ノイズは面へ統合します。
 8. FLATを起点に固定seedとの色差を制限して面を再統合。LINEと小形状を多数決で消しません。silhouetteを統合の起点にせず、同じ面へ吸収できる色差も通常の20%までに制限します。透明／不透明や高コントラストな外形は統合できません。
 9. 従来の面均一性・入力誤差・境界整合度に、外形保持・出力上の線の接続・小形状保持・角／境界整合性を追加。全候補で共通の元画像プローブ（最大16,384件）を参照するため、粗い候補でLINEや小形状の検出数がゼロになっても無条件に高得点にはなりません。形状の保持率が低い場合は境界整合度の加点も下げます。細分化コストは横セル数が2倍になるごとに加算し、拡大された入力で不要なセル分割を優遇しません。
-10. 新規RGBAバッファへ決定済みセル色を直接描画しPNG encode。Preserveは元画像サイズへ1セル`P×P`画素、Logicalはグリッドサイズへ1セル1画素。アンチエイリアス、補間、半透明境界、サブピクセル座標は発生しません。
+10. トリミング指定時は出力対象セルを絞り、新規RGBAバッファへ決定済みセル色を直接描画しPNG encode。Preserveは元画像サイズへ1セル`P×P`画素、Logicalはグリッドサイズへ1セル1画素。アンチエイリアス、補間、半透明境界、サブピクセル座標は発生しません。
 
-セル判定は元の配列を参照する二重バッファ方式で、処理順による色の伝播を避けます。近傍の列挙はヒープ確保なし。パレット間色差は先に計算し、各候補は逐次評価してメモリを再利用します。単色セルはパレット統計の配列を持たず、混色セルは実際に出現した色の統計だけ保持します。原寸候補とセル数上限は維持しています。
+セル判定は変更前のセル統計を参照します。面の再統合では、領域全体を集計してから色を更新し、確定した領域は以降の集計から除外します。パレット間色差と候補ごとの境界整合度は一度だけ計算します。単色セルは統計配列を持たず、混色セルは出現色だけの統計を保持します。選択肢が1色なら採点を省きます。明度による境界・斜線の補正は`core/src/cell/tone.rs`に分離しています。
 
 縦横の細い直線がセル境界をまたぐ場合は、線方向の最大5セルで占有量を比較し、両側を線として選ぶことで生じる幅の揺れを抑えます。元画像で境界に接していること、3セル以上の直線の支持、十分に細いことを確認し、離れた平行線・太い線・曲がり角・交差部はこの補正から除きます。線の色が変わる場所では、背景との色差に対して十分近い色の細線を連続性の補助に使います。隣セルに元の色が存在する場合や、近い色が広い面を占める場合にはこの補助を適用しません。色を新設せず、元のセルにある色から選択します。
 
@@ -101,6 +110,8 @@ Flutterなしで実行できます。入力／出力パスは日本語・空白�
 cargo run --release --manifest-path core/Cargo.toml --bin pixelstrict -- samples/house-pseudo.png output.png --grid auto --output preserve --colors 24 --smoothing 3 --edge 2 --shape 2 --report report.json
 # 手動Grid（1254×1254入力なら3pxセル）
 cargo run --release --manifest-path core/Cargo.toml --bin pixelstrict -- input.png strict.png --grid 418 --output preserve --colors 16 --median
+# 背景を透過し、透明な余白を除去
+cargo run --release --manifest-path core/Cargo.toml --bin pixelstrict -- input.png sprite.png --remove-background --trim
 # 従来の論理ピクセル原寸出力
 cargo run --release --manifest-path core/Cargo.toml --bin pixelstrict -- input.png logical.png --grid 64 --output logical
 ```
@@ -109,11 +120,19 @@ cargo run --release --manifest-path core/Cargo.toml --bin pixelstrict -- input.p
 
 `--shape 1|2|3` / JSONの`shape_protection`は省略時2（中）です。既存JSONはそのまま受け付けます。Shape弱も保護を有効にした弱いボーナスで、旧アルゴリズムへ戻すモードではありません。
 
+JSONでは `remove_background` と `trim` を個別に指定します。どちらも既定値は `false` です。Reportの `background_pixels_removed` は透過した入力画素数、`grid` は切り抜き前の評価グリッド、`crop` はグリッド内の切り抜き範囲（左上基準の `x, y, width, height`、単位はセル）です。実際のPNGサイズは `output_width` と `output_height` で確認できます。
+
 Reportの`classes`は **[FLAT, EDGE, DETAIL, UNKNOWN, LINE]** の5要素です。先頭4要素の位置を維持して末尾にLINEを追加しました。トップレベルに`silhouette_count`（外形候補セル数）、`preserved_detail_count`（保護色を残した小形状セル数。物体数ではない）、`line_continuity_score`、`shape_score`を追加。各候補の`metrics`にはさらに`silhouette_retention`、`line_continuity_retention`、`line_width_retention`、`small_detail_retention`、`corner_edge_consistency`を出します。保持指標は0〜1で、対象がない項目は1です。`shape_score`では線の連続性に線幅保持率を掛けて評価します。画質の保証値ではありません。PNGは決定論的ですが、Reportの`processing_ms`は実測時間なので変動します。
 
 Reportは既存の`source_width` / `source_height` / `grid`等を保持し、`output_mode`、`output_width`、`output_height`、`cell_pitch`を追加します。`cell_pitch`は**出力上の正方形セルの一辺（px）**で、Logicalは常に1です。例: 1254×1254・Grid 418×418なら、Preserveは`output_width=1254, output_height=1254, cell_pitch=3`、Logicalは`output_width=418, output_height=418, cell_pitch=1`です。
 
 `core/include/pixelstrict.h`が外部向けC ABIです。呼出元が`ps_alloc`した入力は`ps_dealloc`、返された結果は`ps_result_free`で1回解放します。JSONとPNGのポインタは結果ハンドルの解放まで有効です。処理エラーはJSONの`error`として返し、panicはFFI境界で捕捉します。Flutter側は結果をコピーしてからnativeメモリを解放し、`Isolate.run`で呼び出します。
+
+## 静的ライブラリ
+
+通常のFlutterビルドでは共有ライブラリを使います。Windows x64用の静的ライブラリは、プロジェクト直下で `./scripts/build-static.ps1` を実行すると `core/target/static/pixelstrict_core.lib` に生成されます。Visual StudioのC++ツールが必要です。Android NDK付属の `llvm-objcopy.exe` を自動検出し、利用可能ならデバッグ情報も削除します。`-ObjCopy` で実行ファイルのパスも指定できます。リンク検査に失敗した場合は出力を更新しません。
+
+他の環境では `core` ディレクトリで `cargo rustc --locked --lib --profile compact --crate-type staticlib` を実行してください。単独ビルドでLTOを有効にし、C ABIから使わないRustのコードを削減します。
 
 ## テスト・比較
 
@@ -144,11 +163,13 @@ flutter test integration_test/conversion_test.dart -d windows --no-pub --dart-de
 | iOS device / simulator | `flutter build ios --release --no-codesign` / `flutter build ios --simulator` | macOS、Xcode、iOS 15+、署名は配布時に設定 |
 | Android ARM / ARM64 / x64 | `flutter build apk --release` | Android SDK、NDK 27+、JDK、対応Rust targets |
 
-画像選択・保存はfile_picker、D&Dはdesktop_dropを使用。macOS sandboxのuser-selected read/write entitlementを設定済みです。各OSのrunnerとnative asset hookを用意しており、FFI/core/UIは共通です。Android release署名はscaffoldのdebugキーのままで、ストア配布用ではありません。
+画像選択・保存はfile_picker、D&Dはdesktop_dropを使用。macOS sandboxのuser-selected read/write entitlementを設定済みです。各OSのrunnerとnative asset hookを用意しており、FFI/core/UIは共通です。AndroidのReleaseは署名設定がなければ未署名です。配布時はGit対象外の `app/android/key.properties` に `storeFile`（絶対パスまたは `app/android` 基準）、`storePassword`、`keyAlias`、`keyPassword` を設定してください。鍵とパスワードは公開しないでください。
 
-Windows x64のReleaseビルド・UI操作・FFI統合テスト、Android ARM64のdebug APKビルドを確認済みです。macOS / iOS ARM64向けRustコアは`cargo check`に成功していますが、Apple向けアプリのリンク・署名・実機検証にはmacOS / Xcodeが必要です。Android端末でのファイル選択・保存・FFI動作は未検証です。Windows「送る」、macOS共有、iOS Share Extension / Shortcut、Android Share Intentは将来対応として未実装です。
+Windows x64のReleaseビルド・UI操作・FFI統合テスト、Android ARM64のdebug / release APKビルドを確認済みです。統合テスト後にAndroidのRelease版を作る際は、`flutter build apk --release --target-platform android-arm64` でプラグイン登録を再生成してください。`--no-pub` を付けると開発用の `integration_test` が登録に残り、コンパイルが失敗する場合があります。macOS / iOS向けRustコアは`cargo check`に成功していますが、Apple向けアプリのリンク・署名・実機検証にはmacOS / Xcodeが必要です。Android端末でのファイル選択・保存・FFI動作は未検証です。Windows「送る」、macOS共有、iOS Share Extension / Shortcut、Android Share Intentは将来対応として未実装です。
 
-Androidビルドではdesktop_drop 0.8.4の旧Kotlin Gradle Pluginに対する将来互換性警告と、ローカルSDKのXMLバージョン差の警告が出ます。ビルドは成功しています。前者は依存側の移行、後者はSDKツール更新が必要です。OSやSDKの設定変更は行っていません。Rust build hookはAndroid API 35固定を上書きし、Flutterから指定される最低対応API（現在24）に合わせます。
+Windowsの再ビルド中はAndroidのReleaseビルドを並行実行しないでください。Flutterが共通のプラグイン登録ファイルを更新します。
+
+`file_picker 13.6.3` が `cross_file 0.3` を必要とするため、`desktop_drop` は共存可能な最新の0.8.4を使用しています。Androidではこのプラグインの旧Kotlin Gradle Plugin利用に関する警告が出ます。Rustのビルドには `native_toolchain_rust` がFlutterから渡される対象APIを使用します。
 
 ## アイコン
 
@@ -157,7 +178,7 @@ Androidビルドではdesktop_drop 0.8.4の旧Kotlin Gradle Pluginに対する�
 ## 使用する主な依存
 
 - Rust: image（PNG / JPEG / WebPのみ）、serde、serde_json。
-- Flutter実行時: file_picker、desktop_drop。FFIはDart標準`dart:ffi`。
+- Flutter実行時: material_ui、file_picker、desktop_drop。FFIはDart標準`dart:ffi`。
 - ビルド時: hooks、code_assets、native_toolchain_rust。各依存のライセンスはパッケージに従います。
 - [Flutter Native FFI / build hooks](https://docs.flutter.dev/platform-integration/bind-native-code)
 - [native_toolchain_rust](https://pub.dev/packages/native_toolchain_rust)
