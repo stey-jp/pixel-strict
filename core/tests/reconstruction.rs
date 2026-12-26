@@ -122,31 +122,26 @@ fn diagonal_and_window_frame_survive() {
 }
 #[test]
 fn auto_finds_fixture_grid_at_multiple_scales() {
-    for scale in [3, 4, 6, 8] {
-        let input = noisy(&house(), scale);
+    let reference = house();
+    for (scale, target) in [(3, 96), (4, 128), (6, 192), (8, 256), (6, 197), (6, 1254)] {
+        let mut input = noisy(&reference, scale);
+        if input.width() != target {
+            input = image::imageops::resize(
+                &input,
+                target,
+                target,
+                image::imageops::FilterType::Nearest,
+            );
+        }
         let result = convert(&encode(&input), &logical()).unwrap();
         assert_eq!(
             result.report.grid.width, 32,
-            "scale {scale}: {:?}",
+            "size {target}: {:?}",
             result.report.candidates
         );
     }
 }
 
-#[test]
-fn auto_handles_non_divisible_resampling() {
-    let source = noisy(&house(), 6);
-    for size in [197, 1254] {
-        let input =
-            image::imageops::resize(&source, size, size, image::imageops::FilterType::Nearest);
-        let result = convert(&encode(&input), &logical()).unwrap();
-        assert_eq!(
-            result.report.grid.width, 32,
-            "size {size}: {:?}",
-            result.report.candidates
-        );
-    }
-}
 #[test]
 fn supported_limits_and_invalid_inputs() {
     assert!(convert(b"not an image", &Options::default()).is_err());
@@ -175,6 +170,12 @@ fn supported_limits_and_invalid_inputs() {
 }
 #[test]
 fn tiny_and_transparent_inputs() {
+    for (width, details) in [(1, 0), (2, 2), (6, 6), (7, 0)] {
+        let im = RgbaImage::from_pixel(width * 2, 2, Rgba([255, 0, 0, 255]));
+        let report = convert(&encode(&im), &options(width)).unwrap().report;
+        assert_eq!(report.classes, [width as usize - details, 0, details, 0, 0]);
+        assert_eq!(report.preserved_detail_count, details);
+    }
     for (w, h) in [(1, 1), (1, 33), (43, 1), (7, 11)] {
         let im = RgbaImage::from_pixel(w, h, Rgba([127, 200, 50, 0]));
         let out = convert(&encode(&im), &Options::default()).unwrap();

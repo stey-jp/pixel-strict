@@ -1,7 +1,7 @@
 name: pixelstrict
 description: Deterministic strict pixel art reconstruction.
 publish_to: none
-version: 0.2.1+13
+version: 0.2.4+16
 environment:
   sdk: ^3.14.4
   flutter: '>=3.50.4'
@@ -26,3 +26,4 @@ flutter:
   assets:
     - pubspec.yaml
     - assets/branding/pixelstrict-mark.png
+    - assets/branding/island.png

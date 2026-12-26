@@ -6,8 +6,15 @@ import 'dart:typed_data';
 import 'native_bindings.dart' as native;
 
 const maxInputBytes = 64 * 1024 * 1024;
+const _inputSizeError = '画像のファイルサイズは1バイト以上、64 MiB以下にしてください。';
 
-enum OutputMode { preserve, logical }
+enum OutputMode {
+  preserve('元のサイズを維持'),
+  logical('1ドット＝1px');
+
+  const OutputMode(this.label);
+  final String label;
+}
 
 // Only these localized messages are shown verbatim by the UI.
 class ImageConversionException extends FormatException {
@@ -16,34 +23,34 @@ class ImageConversionException extends FormatException {
 
 void validateInputLength(int? length) {
   if (length != null && (length < 1 || length > maxInputBytes)) {
-    throw const ImageConversionException('画像は1 byte〜64 MiBで指定してください。');
+    throw const ImageConversionException(_inputSizeError);
   }
 }
 
 String _nativeErrorMessage(String message) {
   if (message.startsWith('Preserve output requires')) {
-    return 'このGrid幅では元のサイズと均等な正方形セルを両立できません。'
-        '両辺を割り切るセル幅にするか、Logical pixelsを選んでください。';
+    return 'このドット数では元のサイズを維持できません。'
+        '横のドット数を変えるか、出力サイズで「${OutputMode.logical.label}」を選んでください。';
   }
   if (message.startsWith('No valid grid candidates')) {
-    return '元のサイズを保てるグリッドがセル数上限内にありません。'
-        'Logical pixelsを選んでください。';
+    return '元のサイズを維持するとドット数の上限を超えます。'
+        '出力サイズで「${OutputMode.logical.label}」を選んでください。';
   }
   if (message.startsWith('Output exceeds')) {
     final limit = RegExp(r'\d+').firstMatch(message)?.group(0);
-    return 'セル数が上限${limit == null ? '' : '（$limit）'}を超えています。'
-        'Grid幅を小さくしてください。';
+    return 'ドットの総数が上限${limit == null ? '' : '（$limit）'}を超えています。'
+        '横のドット数を減らしてください。';
   }
   if (message.startsWith('Not enough memory')) {
-    return 'メモリが不足しています。Grid幅を小さくするか、小さい画像を選んでください。';
+    return 'メモリが不足しています。横のドット数を減らすか、小さい画像を選んでください。';
   }
   if (message.startsWith('Grid width must')) {
-    return 'Grid幅は元画像の幅以下の正の整数で指定してください。';
+    return '横のドット数は1以上、元画像の幅以下の整数で指定してください。';
   }
-  if (message.startsWith('Colors must')) return '色数はAuto・16・24・32から選んでください。';
-  if (message.startsWith('Strength must')) return '各処理の強さは1〜3で指定してください。';
+  if (message.startsWith('Colors must')) return '色数の上限は自動・16・24・32から選んでください。';
+  if (message.startsWith('Strength must')) return '強さは弱・中・強から選んでください。';
   if (message.startsWith('Image limit:')) return '画像上限は各辺8192px・合計16メガピクセルです。';
-  if (message.startsWith('Input must')) return '画像は1 byte〜64 MiBで指定してください。';
+  if (message.startsWith('Input must')) return _inputSizeError;
   if (message.startsWith('Supported formats:')) {
     return 'PNG・JPEG・WebP画像を選んでください。';
   }

@@ -104,16 +104,23 @@ pub fn quantize(image: &RgbaImage, requested: Option<u8>) -> Quantized {
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map_or(0, |(i, _)| i)
     };
+    // Remember bin assignments. Once the centers converge, the RGB pass
+    // can reuse them instead of searching the palette a second time.
+    let offset = usize::from(transparent);
+    let mut lookup = vec![0u8; 32768];
+    let mut changed = true;
     for _ in 0..8 {
         let mut sums = [[0.0f64; 4]; 32];
         for e in &entries {
-            let s = &mut sums[nearest(e.3, &centers)];
+            let k = nearest(e.3, &centers);
+            lookup[e.0] = (k + offset) as u8;
+            let s = &mut sums[k];
             s[3] += e.1;
             for (c, value) in s.iter_mut().enumerate().take(3) {
                 *value += e.3[c] as f64 * e.1;
             }
         }
-        let mut changed = false;
+        changed = false;
         for (c, s) in centers.iter_mut().zip(sums) {
             if s[3] > 0.0 {
                 let next = [0, 1, 2].map(|i| (s[i] / s[3]) as f32);
@@ -125,12 +132,12 @@ pub fn quantize(image: &RgbaImage, requested: Option<u8>) -> Quantized {
             break;
         }
     }
-    let offset = usize::from(transparent);
     let mut rgb_sums = vec![[0.0f64; 4]; centers.len()];
-    let mut lookup = vec![0u8; 32768];
     for e in &entries {
-        let k = nearest(e.3, &centers);
-        lookup[e.0] = (k + offset) as u8;
+        if changed {
+            lookup[e.0] = (nearest(e.3, &centers) + offset) as u8;
+        }
+        let k = lookup[e.0] as usize - offset;
         rgb_sums[k][3] += e.1;
         for (c, sum) in rgb_sums[k].iter_mut().enumerate().take(3) {
             *sum += e.2[c] as f64 * e.1;

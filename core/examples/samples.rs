@@ -5,7 +5,10 @@ use pixelstrict_core::{Options, OutputMode, convert};
 use std::{env, fs, path::PathBuf};
 
 fn main() {
-    let dir = PathBuf::from(env::args_os().nth(1).unwrap_or_else(|| "../samples".into()));
+    let dir = env::args_os()
+        .nth(1)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../samples"));
     fs::create_dir_all(&dir).unwrap();
     let reference = house();
     let input = encode(&noisy(&reference, 6));

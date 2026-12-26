@@ -166,7 +166,7 @@ pub(super) fn target(
     luma: &[f32],
 ) -> Option<f32> {
     let c = &cells[i];
-    if c.details != 0 || labels(c.present).any(|k| q.colors[k][3] == 0) {
+    if c.samples.is_none() || c.details != 0 || labels(c.present).any(|k| q.colors[k][3] == 0) {
         return None;
     }
     if c.boundary_colors != 0 {

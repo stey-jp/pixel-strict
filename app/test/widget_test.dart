@@ -26,7 +26,9 @@ void main() {
     'Empty workbench disables conversion and save at mobile and desktop sizes',
     (tester) async {
       for (final size in [
+        const Size(320, 640),
         const Size(390, 844),
+        const Size(768, 1024),
         const Size(1280, 800),
         const Size(1280, 600),
         const Size(1024, 360),
@@ -47,30 +49,31 @@ void main() {
         expect(savePosition.bottom, lessThanOrEqualTo(size.height));
         final shape = find.byKey(const Key('shapeProtection'));
         expect(tester.widget<SegmentedButton<int>>(shape).selected, {2});
+        final controls = find.byType(SegmentedButton<int>);
+        final gaps = [
+          for (var i = 1; i < 3; i++)
+            tester.getTopLeft(controls.at(i + 1)).dy -
+                tester.getBottomLeft(controls.at(i)).dy,
+        ];
+        expect(gaps.first, greaterThanOrEqualTo(12));
+        expect(gaps.last, closeTo(gaps.first, 0.1));
         await tester.ensureVisible(shape);
         await tester.tap(find.descendant(of: shape, matching: find.text('強')));
         await tester.pumpAndSettle();
         expect(tester.widget<SegmentedButton<int>>(shape).selected, {3});
         final output = find.byKey(const Key('outputMode'));
-        expect(
-          tester
-              .widget<DropdownButtonFormField<OutputMode>>(output)
-              .initialValue,
+        expect(tester.widget<SegmentedButton<OutputMode>>(output).selected, {
           OutputMode.preserve,
-        );
-        expect(find.byKey(const Key('outputHint')), findsOneWidget);
+        });
+        expect(find.text('元のサイズを維持'), findsOneWidget);
+        expect(find.text('元画像と同じ幅と高さで保存します'), findsOneWidget);
         await tester.ensureVisible(output);
-        await tester.tap(output);
+        await tester.tap(find.text('1ドット＝1px'));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Logical pixels').last);
-        await tester.pumpAndSettle();
-        expect(
-          tester
-              .widget<DropdownButtonFormField<OutputMode>>(output)
-              .initialValue,
+        expect(tester.widget<SegmentedButton<OutputMode>>(output).selected, {
           OutputMode.logical,
-        );
-        expect(find.byKey(const Key('outputHint')), findsNothing);
+        });
+        expect(find.text('32 × 32 ドットなら、32 × 32 pxで保存します'), findsOneWidget);
         expect(
           tester
               .widget<FilledButton>(find.byKey(const Key('convert')))
@@ -88,6 +91,14 @@ void main() {
               .onPressed,
           isNull,
         );
+        final reset = find.byKey(const Key('resetSettings'));
+        await tester.ensureVisible(reset);
+        await tester.tap(reset);
+        await tester.pumpAndSettle();
+        expect(tester.widget<SegmentedButton<int>>(shape).selected, {2});
+        expect(tester.widget<SegmentedButton<OutputMode>>(output).selected, {
+          OutputMode.preserve,
+        });
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());
       }

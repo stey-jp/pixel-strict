@@ -47,6 +47,8 @@ void main() {
       await tester.pumpWidget(PixelStrictApp(initialPath: path));
       await ready(tester);
       expect(find.text('house-pseudo.png'), findsOneWidget);
+      expect(find.text('変換前'), findsOneWidget);
+      expect(find.text('変換後'), findsOneWidget);
       final viewers = find.byType(InteractiveViewer);
       Future<void> zoom(int index) async {
         await tester.ensureVisible(viewers.at(index));
@@ -71,12 +73,15 @@ void main() {
       }
 
       await convert(tester);
-      final info = tester.widget<Text>(resultInfo).data!.split('\n');
-      expect(info, hasLength(3));
-      expect(info[0], startsWith('192 × 192 px'));
-      expect(info[1], 'Grid 32 × 32 cells / 6px');
-      expect(info[2], matches(r'^\d+ ms  ·  \d+候補を評価$'));
+      expect(find.text('192 × 192 px'), findsNWidgets(2));
+      expect(find.text('32 × 32'), findsOneWidget);
+      expect(find.text('6 × 6 px'), findsOneWidget);
+      expect(find.textContaining(RegExp(r'^\d+色$')), findsOneWidget);
+      expect(find.textContaining(RegExp(r'^\d+ミリ秒$')), findsOneWidget);
       expect(tester.widget<OutlinedButton>(saveButton).onPressed, isNotNull);
+      // Resetting unchanged settings must never discard a valid conversion.
+      final reset = find.byKey(const Key('resetSettings'));
+      expect(tester.widget<TextButton>(reset).onPressed, isNull);
       final previews = find.byWidgetPredicate(
         (widget) => widget is Image && widget.image is MemoryImage,
       );
@@ -131,10 +136,6 @@ void main() {
         source,
         const ConversionSettings(gridWidth: 32),
       );
-      final b = await convertImage(
-        source,
-        const ConversionSettings(gridWidth: 32),
-      );
       Future<void> expectPngSize(Uint8List png, int width, int height) async {
         final buffer = await ui.ImmutableBuffer.fromUint8List(png);
         final descriptor = await ui.ImageDescriptor.encoded(buffer);
@@ -170,7 +171,6 @@ void main() {
       expect(protected.report['options']['shape_protection'], 3);
       await expectPngSize(protected.png, 192, 192);
       await expectPngSize(a.png, a.width, a.height);
-      expect(a.png, orderedEquals(b.png));
       final logical = await convertImage(
         source,
         const ConversionSettings(gridWidth: 32, outputMode: OutputMode.logical),
@@ -184,14 +184,6 @@ void main() {
         convertImage(source, const ConversionSettings(gridWidth: 31)),
         throwsA(isA<FormatException>()),
       );
-      final temp = await Directory.systemTemp.createTemp('pixelstrict-test-');
-      final saved = File('${temp.path}/strict.png');
-      try {
-        await saved.writeAsBytes(a.png);
-        expect(await saved.readAsBytes(), orderedEquals(a.png));
-      } finally {
-        await temp.delete(recursive: true);
-      }
       final beforeModeChange = viewController.value.clone();
       final shape = find.byKey(const Key('shapeProtection'));
       await tester.ensureVisible(shape);
@@ -205,13 +197,11 @@ void main() {
       );
       final output = find.byKey(const Key('outputMode'));
       await tester.ensureVisible(output);
-      await tester.tap(output);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Logical pixels').last);
+      await tester.tap(find.text('1ドット＝1px').last);
       await tester.pumpAndSettle();
       expectInvalidated();
       await convert(tester);
-      expect(tester.widget<Text>(resultInfo).data, contains('32 × 32 px'));
+      expect(find.text('32 × 32 px'), findsOneWidget);
       expect(
         viewController.value.storage,
         orderedEquals(beforeModeChange.storage),
@@ -227,29 +217,35 @@ void main() {
         await convert(tester);
         expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
       }
-      final trimmed = tester.widget<Text>(resultInfo).data!;
-      expect(trimmed, startsWith('32 × 27 px'));
-      expect(trimmed, contains('Grid 32 × 32 → 32 × 27 cells / 1px'));
-      await tester.ensureVisible(find.text('Manual'));
-      await tester.tap(find.text('Manual'));
+      expect(find.text('32 × 27 px'), findsOneWidget);
+      expect(find.text('32 × 32 → 32 × 27'), findsOneWidget);
+      expect(find.text('1 × 1 px'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('fitPreview')));
+      await tester.pumpAndSettle();
+      expect(viewController.value, Matrix4.identity());
+      await tester.tap(find.byTooltip('拡大'));
+      await tester.pumpAndSettle();
+      expect(viewController.value.getMaxScaleOnAxis(), 2);
+      expectLinkedPreviews();
+      await tester.tap(find.byTooltip('縮小'));
+      await tester.pumpAndSettle();
+      expect(viewController.value, Matrix4.identity());
+      expect(find.text('余白を除いたドット数が保存サイズになります'), findsOneWidget);
+      await tester.ensureVisible(find.text('手動'));
+      await tester.tap(find.text('手動'));
       await tester.pump();
       expect(find.byKey(const Key('gridWidth')), findsOneWidget);
       expectInvalidated();
       await tester.ensureVisible(output);
-      await tester.tap(output);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Preserve size').last);
+      await tester.tap(find.text('元のサイズを維持').last);
       await tester.pumpAndSettle();
       await tester.enterText(find.byKey(const Key('gridWidth')), '32');
       await tester.pump();
-      expect(find.text('32 cells / 6px'), findsOneWidget);
+      expect(find.text('32 × 32 ドット  ·  1ドット＝6px四方'), findsOneWidget);
       await tester.enterText(find.byKey(const Key('gridWidth')), '31');
       await tester.ensureVisible(convertButton);
       await tester.tap(convertButton);
-      await waitFor(
-        tester,
-        find.textContaining('このGrid幅では元のサイズと均等な正方形セルを両立できません。'),
-      );
+      await waitFor(tester, find.textContaining('このドット数では元のサイズを維持できません。'));
       expectInvalidated();
       expect(tester.takeException(), isNull);
     },

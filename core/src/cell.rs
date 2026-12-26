@@ -2,6 +2,7 @@ mod tone;
 
 use crate::{Options, color::Quantized, grid::Grid};
 use serde::Serialize;
+use std::collections::VecDeque;
 
 const AXES: [(i32, i32); 4] = [(1, 0), (0, 1), (1, 1), (1, -1)];
 const STRAIGHT_CONTRAST: f32 = 0.0007;
@@ -50,6 +51,13 @@ struct ColorSample {
 }
 
 impl Cell {
+    fn mark_detail(&mut self, label: u8) {
+        self.details |= 1 << label;
+        if self.class != Class::Line {
+            self.class = Class::Detail;
+        }
+    }
+
     fn sample(&self, k: usize) -> ColorSample {
         let bit = 1u32 << k;
         if self.present & bit == 0 {
@@ -141,16 +149,29 @@ fn neighbor(i: usize, dx: i32, dy: i32, g: Grid) -> Option<usize> {
     }
 }
 
+// Keep row-major accumulation order without dividing once per neighbor.
 fn neighbors(i: usize, g: Grid) -> impl Iterator<Item = usize> + Clone {
-    (-1..=1).flat_map(move |dy| {
-        (-1..=1).filter_map(move |dx| {
-            if dx == 0 && dy == 0 {
-                None
-            } else {
-                neighbor(i, dx, dy, g)
-            }
-        })
-    })
+    let w = g.width as usize;
+    let x = i % w;
+    let y = i / w;
+    let left = x.saturating_sub(1);
+    let right = (x + 2).min(w);
+    (y.saturating_sub(1)..(y + 2).min(g.height as usize))
+        .flat_map(move |row| row * w + left..row * w + right)
+        .filter(move |&n| n != i)
+}
+
+fn adjacent(i: usize, g: Grid) -> impl Iterator<Item = usize> {
+    let w = g.width as usize;
+    let x = i % w;
+    [
+        (x + 1 < w).then_some(i + 1),
+        (x != 0).then(|| i - 1),
+        (i + w < w * g.height as usize).then_some(i + w),
+        i.checked_sub(w),
+    ]
+    .into_iter()
+    .flatten()
 }
 
 pub fn analyze(q: &Quantized, w: usize, h: usize, g: Grid) -> Result<Vec<Cell>, String> {
@@ -159,20 +180,46 @@ pub fn analyze(q: &Quantized, w: usize, h: usize, g: Grid) -> Result<Vec<Cell>, 
     cells
         .try_reserve_exact((g.width * g.height) as usize)
         .map_err(|_| memory_error())?;
+    // A single palette entry forms one component. Only components of
+    // two to six cells are classified as details by protect_details.
+    if q.colors.len() == 1 {
+        let len = (g.width * g.height) as usize;
+        let detail = (2..=6).contains(&len);
+        cells.resize_with(len, || Cell {
+            present: 1,
+            candidates: 1,
+            details: u32::from(detail),
+            class: if detail { Class::Detail } else { Class::Flat },
+            ..Cell::default()
+        });
+        return Ok(cells);
+    }
     for gy in 0..g.height as usize {
         let y0 = gy * h / g.height as usize;
         let y1 = (gy + 1) * h / g.height as usize;
         for gx in 0..g.width as usize {
             let x0 = gx * w / g.width as usize;
             let x1 = (gx + 1) * w / g.width as usize;
-            if x1 - x0 == 1 && y1 - y0 == 1 {
-                let i = y0 * w + x0;
-                let dominant = q.labels[i];
+            // A solid square has no preferred direction. The common small
+            // squares need neither 32 histograms nor second moments.
+            let i = y0 * w + x0;
+            let dominant = q.labels[i];
+            let side = x1 - x0;
+            if side == y1 - y0
+                && side <= 32
+                && (side == 1
+                    || (q.labels[(y1 - 1) * w + x1 - 1] == dominant
+                        && (y0..y1).all(|y| {
+                            q.labels[y * w + x0..y * w + x1]
+                                .iter()
+                                .all(|&k| k == dominant)
+                        })))
+            {
                 cells.push(Cell {
                     dominant,
                     present: 1 << dominant,
                     candidates: 1 << dominant,
-                    source_luma: q.source_luma[i] as f32,
+                    solid_borders: 0b1111,
                     ..Default::default()
                 });
                 continue;
@@ -314,7 +361,7 @@ fn protect_silhouettes(cells: &mut [Cell], q: &Quantized, g: Grid) {
     // Flood border-connected surfaces against a fixed seed, never color-chain
     // through gradients. This is an exterior approximation, not segmentation.
     let mut exterior = vec![false; cells.len()];
-    let mut queue = std::collections::VecDeque::new();
+    let mut queue = VecDeque::new();
     for start in 0..cells.len() {
         let x = start % g.width as usize;
         let y = start / g.width as usize;
@@ -327,11 +374,8 @@ fn protect_silhouettes(cells: &mut [Cell], q: &Quantized, g: Grid) {
         let seed = cells[start].dominant as usize;
         queue.push_back(start);
         while let Some(i) = queue.pop_front() {
-            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-                if let Some(n) = neighbor(i, dx, dy, g)
-                    && !exterior[n]
-                    && q.distances[seed][cells[n].dominant as usize] <= 0.004
-                {
+            for n in adjacent(i, g) {
+                if !exterior[n] && q.distances[seed][cells[n].dominant as usize] <= 0.004 {
                     exterior[n] = true;
                     queue.push_back(n);
                 }
@@ -364,8 +408,9 @@ fn protect_lines(cells: &mut [Cell], q: &Quantized, g: Grid) {
     for i in 0..cells.len() {
         let mut mask = 0;
         for k in labels(cells[i].candidates) {
-            let subcell = thin_direction(&cells[i], k, q)
-                && cells[i].coverage(k) <= 0.5
+            let amount = cells[i].coverage(k);
+            let subcell = amount <= 0.5
+                && thin_direction(&cells[i], k, q)
                 && q.distances[k][cells[i].dominant as usize] > 0.008
                 && directional_support(i, k, cells, g, q, false)
                     > if cells[i].line(k) > 0.75 {
@@ -373,7 +418,7 @@ fn protect_lines(cells: &mut [Cell], q: &Quantized, g: Grid) {
                     } else {
                         cells[i].line(k) * 0.12
                     };
-            let thin = cells[i].coverage(k) >= 0.5
+            let thin = amount >= 0.5
                 && AXES.iter().any(|&(dx, dy)| {
                     let along = [-1, 1].into_iter().any(|s| {
                         neighbor(i, dx * s, dy * s, g).is_some_and(|n| cells[n].coverage(k) >= 0.5)
@@ -413,6 +458,7 @@ fn protect_lines(cells: &mut [Cell], q: &Quantized, g: Grid) {
                         neighbor(i, dx * s, dy * s, g).is_some_and(|n| lines[n] & (1 << k) != 0)
                     })
                 })
+                .take(2)
                 .count();
             if axes >= 2 {
                 cell.lines |= 1 << k;
@@ -422,39 +468,61 @@ fn protect_lines(cells: &mut [Cell], q: &Quantized, g: Grid) {
     }
 }
 
+// Visit the whole component so it cannot be counted twice. Keep only the
+// frontier and up to six indices, even when the component spans the canvas.
+#[derive(Default)]
+struct Component {
+    queue: VecDeque<usize>,
+    small: [usize; 6],
+}
+
+impl Component {
+    fn detail(&mut self, start: usize, g: Grid, mut visit: impl FnMut(usize) -> bool) -> &[usize] {
+        self.queue.push_back(start);
+        let mut len = 0;
+        while let Some(i) = self.queue.pop_front() {
+            if len < self.small.len() {
+                self.small[len] = i;
+            }
+            len += 1;
+            for n in neighbors(i, g) {
+                if visit(n) {
+                    self.queue.push_back(n);
+                }
+            }
+        }
+        if (2..=self.small.len()).contains(&len) {
+            &self.small[..len]
+        } else {
+            &[]
+        }
+    }
+}
+
 fn protect_details(cells: &mut [Cell], q: &Quantized, g: Grid) {
     // Group near-identical dominant shades before measuring component size;
     // palette fragments of a noisy face are not separate small objects.
     let mut seen = vec![false; cells.len()];
-    let mut region = Vec::new();
+    let mut component = Component::default();
     for start in 0..cells.len() {
         if seen[start] {
             continue;
         }
         let seed = cells[start].dominant as usize;
         seen[start] = true;
-        region.clear();
-        region.push(start);
-        let mut cursor = 0;
-        while cursor < region.len() {
-            let i = region[cursor];
-            cursor += 1;
-            for n in neighbors(i, g) {
-                if !seen[n] && q.distances[seed][cells[n].dominant as usize] <= 0.0007 {
-                    seen[n] = true;
-                    region.push(n);
-                }
+        let region = component.detail(start, g, |n| {
+            if seen[n] || q.distances[seed][cells[n].dominant as usize] > STRAIGHT_CONTRAST {
+                return false;
             }
-        }
-        if (2..=6).contains(&region.len()) {
-            for &i in &region {
-                cells[i].details |= 1 << cells[i].dominant;
-                if cells[i].class != Class::Line {
-                    cells[i].class = Class::Detail;
-                }
-            }
+            seen[n] = true;
+            true
+        });
+        for &i in region {
+            let cell = &mut cells[i];
+            cell.mark_detail(cell.dominant);
         }
     }
+    drop(seen);
     // Only a contrasting minority label can acquire a second protection bit.
     // Start there but include all connected cells when measuring its size.
     if cells.iter().all(|c| c.samples.is_none()) {
@@ -471,23 +539,14 @@ fn protect_details(cells: &mut [Cell], q: &Quantized, g: Grid) {
             {
                 continue;
             }
-            region.clear();
-            region.push(start);
             visited[start] |= bit;
-            let mut cursor = 0;
-            while cursor < region.len() {
-                let i = region[cursor];
-                cursor += 1;
-                for n in neighbors(i, g) {
-                    if visited[n] & bit == 0 && cells[n].coverage(k) >= 0.18 {
-                        visited[n] |= bit;
-                        region.push(n);
-                    }
+            let region = component.detail(start, g, |n| {
+                if visited[n] & bit != 0 || cells[n].coverage(k) < 0.18 {
+                    return false;
                 }
-            }
-            if !(2..=6).contains(&region.len()) {
-                continue;
-            }
+                visited[n] |= bit;
+                true
+            });
             let contrast = region.iter().any(|&i| {
                 neighbors(i, g).any(|n| {
                     cells[n].coverage(k) < 0.18
@@ -495,13 +554,9 @@ fn protect_details(cells: &mut [Cell], q: &Quantized, g: Grid) {
                 })
             });
             if contrast {
-                for &i in &region {
-                    if q.distances[k][cells[i].dominant as usize] <= 0.008 {
-                        continue;
-                    }
-                    cells[i].details |= bit;
-                    if cells[i].class != Class::Line {
-                        cells[i].class = Class::Detail;
+                for &i in region {
+                    if q.distances[k][cells[i].dominant as usize] > 0.008 {
+                        cells[i].mark_detail(k as u8);
                     }
                 }
             }
@@ -693,13 +748,18 @@ pub fn decide(
     let protect = [0.0, 0.55, 0.95, 1.35][o.edge_protection as usize];
     let tolerance = [0.0, 0.0007, 0.0018, 0.004][o.smoothing as usize];
     let shape = [0.0, 0.55, 1.0, 1.45][o.shape_protection as usize];
+    // Without an eligible pair of shades a flood cannot change any votes.
+    let merge = (0..q.colors.len()).any(|k| q.distances[k][..k].iter().any(|&d| d <= tolerance));
+    if !merge && cells.iter().all(|c| c.samples.is_none()) {
+        return cells.iter().map(|c| c.dominant).collect();
+    }
     let mut output = Vec::with_capacity(cells.len());
     for (i, c) in cells.iter().enumerate() {
         let ns = neighbors(i, g);
         let mut candidates = c.candidates;
         if c.boundary_colors != 0 {
             candidates = c.boundary_colors;
-        } else if c.class == Class::Flat {
+        } else if merge && c.class == Class::Flat {
             // Nearby shades of a flat surface may compete even when absent.
             for n in ns.clone() {
                 let k = cells[n].dominant;
@@ -716,7 +776,14 @@ pub fn decide(
             });
             continue;
         }
-        let neighbor_count = ns.clone().count().max(1) as f32;
+        let mut adjacent_cells = [0usize; 8];
+        let mut count = 0;
+        for n in ns {
+            adjacent_cells[count] = n;
+            count += 1;
+        }
+        let adjacent_cells = &adjacent_cells[..count];
+        let neighbor_count = count.max(1) as f32;
         let mut best = c.dominant;
         let mut best_score = f32::NEG_INFINITY;
         let effective_smoothing = smooth * smoothing_factor(c);
@@ -732,7 +799,11 @@ pub fn decide(
             if c.boundary_colors == 0 && straight_spill(i, k, cells, g, q) {
                 continue;
             }
-            let continuity = ns.clone().map(|n| cells[n].coverage(k)).sum::<f32>() / neighbor_count;
+            let continuity = adjacent_cells
+                .iter()
+                .map(|&n| cells[n].coverage(k))
+                .sum::<f32>()
+                / neighbor_count;
             let edge = directional_support(i, k, cells, g, q, c.lines & (1 << k) != 0);
             let (coverage_weight, edge_weight) = match c.class {
                 Class::Flat => (0.65, 0.15),
@@ -780,6 +851,9 @@ pub fn decide(
         }
         output.push(best);
     }
+    if !merge {
+        return output;
+    }
     // Merge only connected FLAT regions, bounded against a fixed seed color.
     // No in-place neighborhood updates: traversal order cannot propagate new colors.
     // Writes only touch visited cells, which later searches never read.
@@ -799,9 +873,8 @@ pub fn decide(
             let i = region[cursor];
             cursor += 1;
             votes[output[i] as usize] += 1;
-            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-                if let Some(n) = neighbor(i, dx, dy, g)
-                    && !visited[n]
+            for n in adjacent(i, g) {
+                if !visited[n]
                     && cells[n].class != Class::Detail
                     && cells[n].lines | cells[n].details == 0
                     && cells[n].boundary_colors == 0
@@ -879,15 +952,8 @@ pub fn evaluate(
             detail_total += 1;
             preserved_detail_count += usize::from(c.details & (1 << color) != 0);
         }
-        if c.lines != 0 {
-            // Check decided neighbors, not just support in the source array.
-            for n in ns
-                .clone()
-                .filter(|&n| n > i && cells[n].lines & c.lines != 0)
-            {
-                line_total += 1;
-                line_kept += usize::from(out[n] == out[i] && c.lines & (1 << color) != 0);
-            }
+        if q.colors.len() == 1 {
+            continue;
         }
         for &(dx, dy) in &[(1, 1), (1, -1), (-1, 1), (-1, -1)] {
             if let (Some(a), Some(b)) = (neighbor(i, dx, 0, g), neighbor(i, 0, dy, g)) {
@@ -906,6 +972,10 @@ pub fn evaluate(
         }
         let mut has_match = false;
         for n in ns {
+            if c.lines != 0 && n > i && cells[n].lines & c.lines != 0 {
+                line_total += 1;
+                line_kept += usize::from(out[n] == out[i] && c.lines & (1 << color) != 0);
+            }
             if q.distances[color][out[n] as usize] < 0.004 {
                 near_edges += 1;
                 if out[i] == out[n] {

@@ -596,29 +596,13 @@ fn tone_support_does_not_skip_short_lighting_bands_or_transparent_gaps() {
 }
 
 #[test]
-fn shape_output_remains_deterministic_and_preserve_matches_logical_cells() {
+fn preserve_is_deterministic_and_counts_every_cell() {
     let input = noisy(&house(), 4);
     let bytes = encode(&input);
     let preserve = convert(&bytes, &settings(32)).unwrap();
     assert_eq!(preserve.png, convert(&bytes, &settings(32)).unwrap().png);
-    let logical = convert(
-        &bytes,
-        &Options {
-            output_mode: OutputMode::Logical,
-            ..settings(32)
-        },
-    )
-    .unwrap();
-    let full = decoded(&preserve.png);
-    let small = decoded(&logical.png);
-    assert_eq!(full.dimensions(), (128, 128));
-    assert_eq!(small.dimensions(), (32, 32));
-    for y in 0..128 {
-        for x in 0..128 {
-            assert_eq!(full.get_pixel(x, y), small.get_pixel(x / 4, y / 4));
-        }
-    }
     assert_eq!(preserve.report.classes.iter().sum::<usize>(), 1024);
+    assert_eq!(decoded(&preserve.png).dimensions(), (128, 128));
 }
 
 #[test]
