@@ -15,7 +15,8 @@ function Get-ReleaseFingerprint([switch]$SourceOnly) {
         $lines = foreach ($file in ($files | Sort-Object FullName)) {
             $stream = [IO.File]::OpenRead($file.FullName)
             try {
-                $file.FullName + '=' + [Convert]::ToBase64String($hash.ComputeHash($stream))
+                $name = $file.FullName.Replace($releaseDir, 'release').Replace($projectRoot, 'project')
+                $name + '=' + [Convert]::ToBase64String($hash.ComputeHash($stream))
             } finally {
                 $stream.Dispose()
             }
@@ -36,15 +37,20 @@ function Start-PixelStrictRelease {
 $priorToolchain, $priorFlutter, $priorPath = $env:RUSTUP_TOOLCHAIN, $env:FLUTTER_ROOT, $env:Path
 Push-Location (Join-Path $projectRoot 'app')
 try {
-    $releaseDir = Join-Path $PWD 'build/windows/x64/runner/Release'
-    $exe = Join-Path $releaseDir 'pixelstrict.exe'
-    $stamp = Join-Path (Split-Path $releaseDir) 'pixelstrict.sha256'
-    if (($LaunchLatest -or $BuildOnly) -and (Test-Path -LiteralPath $exe) -and
-        (Test-Path -LiteralPath $stamp) -and (Test-Path -LiteralPath 'pubspec.lock') -and
-        ((Get-Content -LiteralPath $stamp -Raw).Trim() -ceq (Get-ReleaseFingerprint))) {
-        Write-Host 'PixelStrict release is up to date.'
-        Start-PixelStrictRelease
-        return
+    $runner = Join-Path $PWD 'build/windows/x64/runner'
+    $stamp = Join-Path $runner 'pixelstrict.sha256'
+    # A verified side-by-side bundle can be installed while Release is still running.
+    $appVersion = (Select-String '^version: ([0-9.+]+)$' pubspec.yaml).Matches[0].Groups[1].Value
+    foreach ($folder in "Release-$appVersion", 'Release') {
+        $releaseDir = Join-Path $runner $folder
+        $exe = Join-Path $releaseDir 'pixelstrict.exe'
+        if (($LaunchLatest -or $BuildOnly) -and (Test-Path -LiteralPath $exe) -and
+            (Test-Path -LiteralPath $stamp) -and (Test-Path -LiteralPath 'pubspec.lock') -and
+            ((Get-Content -LiteralPath $stamp -Raw).Trim() -ceq (Get-ReleaseFingerprint))) {
+            Write-Host 'PixelStrict release is up to date.'
+            Start-PixelStrictRelease
+            return
+        }
     }
     $env:RUSTUP_TOOLCHAIN = (Select-String '^channel = "(.+)"' ../core/rust-toolchain.toml).Matches[0].Groups[1].Value
     $version = (Select-String "flutter: '>=([0-9.]+)'" pubspec.yaml).Matches[0].Groups[1].Value

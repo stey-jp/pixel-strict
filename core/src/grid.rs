@@ -32,14 +32,18 @@ pub fn preserve_from_width(width: u32, height: u32, columns: u32) -> Result<Grid
     })
 }
 
-// Every divisor of gcd(width, height) is an exact square pixel pitch.
-pub fn preserve_candidates(width: u32, height: u32) -> Vec<Grid> {
-    let (mut a, mut b) = (width, height);
+pub(crate) fn gcd(mut a: u32, mut b: u32) -> u32 {
     while b != 0 {
         (a, b) = (b, a % b);
     }
-    (1..=a)
-        .filter(|pitch| a.is_multiple_of(*pitch))
+    a
+}
+
+// Every divisor of gcd(width, height) is an exact square pixel pitch.
+pub fn preserve_candidates(width: u32, height: u32) -> Vec<Grid> {
+    let divisor = gcd(width, height);
+    (1..=divisor)
+        .filter(|pitch| divisor.is_multiple_of(*pitch))
         .map(|pitch| Grid {
             width: width / pitch,
             height: height / pitch,

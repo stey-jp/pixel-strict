@@ -390,7 +390,12 @@ class _WorkbenchState extends State<Workbench> {
       ),
       _toggle('透明な余白をトリミング', '変換後の上下左右の余白をセル単位でカット', _trim, (v) => _trim = v),
       const SizedBox(height: 24),
-      _label('Grid', '正規グリッドの解像度'),
+      _label(
+        'Grid',
+        !_manual && _outputMode == OutputMode.logical && _trim
+            ? 'ドット幅を自動推定し、透明な余白を除いて1ドット＝1pxで保存します。'
+            : '正規グリッドの解像度',
+      ),
       SegmentedButton<bool>(
         segments: const [
           ButtonSegment(value: false, label: Text('Auto')),
@@ -535,6 +540,14 @@ class _WorkbenchState extends State<Workbench> {
             : (v) => _change(() => update(v.first)),
       );
 
+  String _gridSummary(ConversionResult result) {
+    final grid = result.report['grid'] as Map;
+    final before = '${grid['width']} × ${grid['height']}';
+    final after = '${result.gridWidth} × ${result.gridHeight}';
+    final dimensions = before == after ? after : '$before → $after';
+    return 'Grid $dimensions cells / ${result.cellPitch}px';
+  }
+
   Widget _workspace(bool wide) {
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -580,7 +593,7 @@ class _WorkbenchState extends State<Workbench> {
             padding: const EdgeInsets.only(top: 14),
             child: Text(
               '${_result!.width} × ${_result!.height} px  ·  ${_result!.colorCount} colors\n'
-              'Grid ${_result!.gridWidth} × ${_result!.gridHeight} cells / ${_result!.cellPitch}px\n'
+              '${_gridSummary(_result!)}\n'
               '${_result!.milliseconds.toStringAsFixed(0)} ms  ·  ${(_result!.report['candidates'] as List).length}候補を評価'
               "${_result!.report['background_pixels_removed'] == 0 ? '  ·  背景を検出できませんでした' : ''}",
               key: const Key('resultInfo'),

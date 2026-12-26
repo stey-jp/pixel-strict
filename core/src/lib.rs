@@ -104,6 +104,9 @@ pub struct CandidateReport {
 pub struct Report {
     pub source_width: u32,
     pub source_height: u32,
+    /// Source-pixel bounds of a verified offset sprite, otherwise the full input.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_region: Option<Crop>,
     pub grid: Grid,
     pub output_mode: OutputMode,
     pub output_width: u32,
@@ -225,12 +228,28 @@ pub fn convert(bytes: &[u8], options: &Options) -> Result<Conversion, String> {
         .map_err(|e| format!("Decode failed: {e}"))?
         .into_rgba8();
     preprocess(&mut decoded, options.median);
+    // The high contrast of a new alpha edge must not change Auto's choice.
+    let auto_logical = manual_grid.is_none() && options.output_mode == OutputMode::Logical;
+    let mut original = (auto_logical && options.remove_background)
+        .then(|| color::quantize(&decoded, options.colors));
     let background_pixels_removed = options
         .remove_background
         .then(|| background::remove(&mut decoded));
-    let q = color::quantize(&decoded, options.colors);
-    drop(decoded);
-    let size = (w as usize, h as usize);
+    let mut source_region = None;
+    if auto_logical
+        && options.trim
+        && let Some((area, grid)) = background::offset_sprite(&decoded)
+    {
+        original = None;
+        decoded =
+            image::imageops::crop_imm(&decoded, area.x, area.y, area.width, area.height).to_image();
+        source_region = Some(area);
+        grids = vec![grid];
+    }
+    let size = (decoded.width() as usize, decoded.height() as usize);
+    let rerender = original.is_some() && background_pixels_removed.is_some_and(|n| n > 0);
+    let q = original.unwrap_or_else(|| color::quantize(&decoded, options.colors));
+    let masked = rerender.then_some(decoded);
     let (xp, yp) = grid::profiles(&q, size.0, size.1);
     let source_shape = shape::SourceShape::new(&q, size.0, size.1);
     let mut ranked: Vec<_> = grids
@@ -239,7 +258,11 @@ pub fn convert(bytes: &[u8], options: &Options) -> Result<Conversion, String> {
         .collect();
     ranked.sort_unstable_by(|(a, x), (b, y)| y.total_cmp(x).then_with(|| b.width.cmp(&a.width)));
     // Keep the original resolution as a fallback when it missed the top eight.
-    if let Some(&fine) = ranked.iter().skip(8).find(|(g, _)| g.width == w) {
+    if let Some(&fine) = ranked
+        .iter()
+        .skip(8)
+        .find(|(g, _)| g.width as usize == size.0)
+    {
         ranked[8] = fine;
         ranked.truncate(9);
     } else {
@@ -280,6 +303,17 @@ pub fn convert(bytes: &[u8], options: &Options) -> Result<Conversion, String> {
         OutputMode::Logical => 1,
     };
     drop(source_shape);
+    // Reconstruct only the winning grid with the transparent palette.
+    let (q, out) = if let Some(image) = masked {
+        drop(q);
+        let q = color::quantize(&image, options.colors);
+        drop(image);
+        let cells = cell::analyze(&q, size.0, size.1, grid)?;
+        let out = cell::decide(&cells, &q, grid, options, size);
+        (q, out)
+    } else {
+        (q, out)
+    };
     drop(q.labels);
     drop(q.source_luma);
     let crop = if options.trim {
@@ -333,6 +367,7 @@ pub fn convert(bytes: &[u8], options: &Options) -> Result<Conversion, String> {
         report: Report {
             source_width: w,
             source_height: h,
+            source_region,
             grid,
             output_mode: options.output_mode,
             output_width,

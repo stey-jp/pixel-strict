@@ -227,7 +227,9 @@ void main() {
         await convert(tester);
         expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
       }
-      expect(tester.widget<Text>(resultInfo).data, contains('32 × 27 px'));
+      final trimmed = tester.widget<Text>(resultInfo).data!;
+      expect(trimmed, startsWith('32 × 27 px'));
+      expect(trimmed, contains('Grid 32 × 32 → 32 × 27 cells / 1px'));
       await tester.ensureVisible(find.text('Manual'));
       await tester.tap(find.text('Manual'));
       await tester.pump();

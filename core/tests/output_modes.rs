@@ -80,6 +80,89 @@ fn matte_removal_respects_closed_shapes_and_trims_in_whole_cells() {
 }
 
 #[test]
+fn auto_logical_uses_the_original_grid_before_removing_the_matte() {
+    for input in [
+        include_bytes!("../../samples/shape/interrupted-stroke-input.png").as_slice(),
+        include_bytes!("../../samples/shape/straight-facade-input.png").as_slice(),
+    ] {
+        let settings = Options {
+            output_mode: OutputMode::Logical,
+            ..Options::default()
+        };
+        let original = convert(input, &settings).unwrap();
+        let cutout = Options {
+            remove_background: true,
+            trim: true,
+            ..settings
+        };
+        let result = convert(input, &cutout).unwrap();
+        assert_eq!(result.report.grid, original.report.grid);
+        assert_eq!(result.report.cell_pitch, 1);
+        assert!(result.report.background_pixels_removed.unwrap() > 0);
+        let manual = convert(
+            input,
+            &Options {
+                grid_width: Some(original.report.grid.width),
+                ..cutout
+            },
+        )
+        .unwrap();
+        assert_eq!(result.png, manual.png);
+    }
+}
+
+#[test]
+fn auto_logical_recovers_exact_dots_with_uneven_margins() {
+    let ink = Rgba([20, 40, 110, 255]);
+    let sprite = RgbaImage::from_fn(13, 9, |x, y| {
+        if x == 6 || y == 4 || (x == 7 && y == 3) {
+            ink
+        } else {
+            Rgba([0; 4])
+        }
+    });
+    for pitch in [2, 3, 4, 6, 9] {
+        for transparent in [false, true] {
+            let bg = if transparent {
+                Rgba([0; 4])
+            } else {
+                Rgba([255; 4])
+            };
+            let source = RgbaImage::from_fn(13 * pitch + 14, 9 * pitch + 10, |x, y| {
+                if (5..5 + 13 * pitch).contains(&x)
+                    && (7..7 + 9 * pitch).contains(&y)
+                    && sprite.get_pixel((x - 5) / pitch, (y - 7) / pitch) == &ink
+                {
+                    ink
+                } else {
+                    bg
+                }
+            });
+            let result = convert(
+                &encode(&source),
+                &Options {
+                    output_mode: OutputMode::Logical,
+                    remove_background: !transparent,
+                    trim: true,
+                    ..Options::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                decoded(&result.png),
+                sprite,
+                "pitch={pitch}, transparent={transparent}"
+            );
+            let region = result.report.source_region.unwrap();
+            assert_eq!(
+                (region.x, region.y, region.width, region.height),
+                (5, 7, 13 * pitch, 9 * pitch)
+            );
+        }
+    }
+}
+
+#[test]
 fn ambiguous_mattes_and_blank_images_are_preserved() {
     for source in [
         RgbaImage::from_pixel(8, 6, Rgba([255; 4])),

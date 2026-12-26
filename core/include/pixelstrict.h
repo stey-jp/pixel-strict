@@ -10,7 +10,8 @@ uint8_t *ps_alloc(size_t len);
 void ps_dealloc(uint8_t *data, size_t len);
 /* Options JSON: output_mode is "preserve" (default) or "logical".
  * remove_background and trim are optional booleans, both default false.
- * Report grid is pre-trim. Optional crop is in cells relative to that grid.
+ * Report grid is pre-trim. Optional source_region locates the grid in input
+ * pixels for an offset sprite. Optional crop is in cells relative to the grid.
  * Read output_width and output_height for the actual PNG dimensions.
  * cell_pitch is the rendered square cell side in pixels (1 for logical). */
 PsResult *ps_convert(const uint8_t *data, size_t len, const uint8_t *json, size_t json_len);

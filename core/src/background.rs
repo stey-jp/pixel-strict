@@ -1,4 +1,4 @@
-use crate::Grid;
+use crate::{Grid, MAX_CELLS, grid::gcd};
 use image::RgbaImage;
 use serde::Serialize;
 use std::collections::VecDeque;
@@ -77,13 +77,16 @@ pub struct Crop {
 
 impl Crop {
     pub fn bounds(grid: Grid, labels: &[u8], colors: &[[u8; 4]]) -> Option<Self> {
-        let visible = |&k: &u8| colors[k as usize][3] != 0;
-        let (mut x, mut y, mut right, mut bottom) = (grid.width, grid.height, 0, 0);
-        for (i, row) in labels.chunks_exact(grid.width as usize).enumerate() {
-            if let Some(first) = row.iter().position(visible) {
+        Self::visible_bounds(grid.width, labels, |&k| colors[k as usize][3] != 0)
+    }
+
+    fn visible_bounds<T>(width: u32, pixels: &[T], visible: impl Fn(&T) -> bool) -> Option<Self> {
+        let (mut x, mut y, mut right, mut bottom) = (width, u32::MAX, 0, 0);
+        for (i, row) in pixels.chunks_exact(width as usize).enumerate() {
+            if let Some(first) = row.iter().position(&visible) {
                 x = x.min(first as u32);
                 y = y.min(i as u32);
-                right = right.max(row.iter().rposition(visible).unwrap() as u32 + 1);
+                right = right.max(row.iter().rposition(&visible).unwrap() as u32 + 1);
                 bottom = i as u32 + 1;
             }
         }
@@ -95,4 +98,44 @@ impl Crop {
             height: bottom - y,
         })
     }
+}
+
+/// Recover an integer sprite lattice when padding offsets its origin. Require
+/// every internal color/alpha transition to agree, so one stray edge can veto it.
+pub fn offset_sprite(image: &RgbaImage) -> Option<(Crop, Grid)> {
+    let (w, h) = image.dimensions();
+    let pixels = image.as_raw().as_chunks::<4>().0;
+    let area = Crop::visible_bounds(w, pixels, |p| p[3] != 0)?;
+    let aligned = |p| [w, h, area.x, area.y].iter().all(|n| n.is_multiple_of(p));
+    let mut pitch = gcd(area.width, area.height);
+    if aligned(pitch) {
+        return None;
+    }
+    let stride = w as usize;
+    let (mut vertical, mut horizontal) = (false, false);
+    for y in 0..area.height {
+        let start = (area.y + y) as usize * stride + area.x as usize;
+        for x in 0..area.width {
+            let i = start + x as usize;
+            if x > 0 && pixels[i] != pixels[i - 1] {
+                pitch = gcd(pitch, x);
+                vertical = true;
+            }
+            if y > 0 && pixels[i] != pixels[i - stride] {
+                pitch = gcd(pitch, y);
+                horizontal = true;
+            }
+            if pitch == 1 {
+                return None;
+            }
+        }
+    }
+    if !vertical || !horizontal || aligned(pitch) {
+        return None;
+    }
+    let grid = Grid {
+        width: area.width / pitch,
+        height: area.height / pitch,
+    };
+    (u64::from(grid.width) * u64::from(grid.height) <= MAX_CELLS).then_some((area, grid))
 }

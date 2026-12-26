@@ -2,7 +2,7 @@
 
 AI生成の疑似ピクセルアートを、整数グリッド・1セル1色のPNGへ再構成するローカルアプリです。Flutter UI / Rust core / C ABI FFI。OpenAI API・画像生成・OpenCVは使用しません。
 
-現在のWindows版は **v0.2.0+12**。右上の表示とexeの製品バージョンは`app/pubspec.yaml`の同じ値を使います。修正を配布する際はこのversionを更新して再ビルドしてください。Releaseは`flutter build windows --release`で生成する`app/build/windows/x64/runner/Release/`です。初回MVPの`output/PixelStrict-windows-x64.zip`、`output/PixelStrict-android-arm64-debug.apk`は旧版です。[検証結果](VALIDATION.md)と[比較画像](samples/comparison.png)も参照してください。Windows配布時はexe単体ではなくDLL・dataを含むReleaseフォルダー全体が必要です。
+現在のWindows版は **v0.2.1+13**。右上の表示とexeの製品バージョンは`app/pubspec.yaml`の同じ値を使います。修正を配布する際はこのversionを更新して再ビルドしてください。Releaseは`flutter build windows --release`で生成する`app/build/windows/x64/runner/Release/`です。初回MVPの`output/PixelStrict-windows-x64.zip`、`output/PixelStrict-android-arm64-debug.apk`は旧版です。[検証結果](VALIDATION.md)と[比較画像](samples/comparison.png)も参照してください。Windows配布時はexe単体ではなくDLL・dataを含むReleaseフォルダー全体が必要です。
 
 ## 構成
 
@@ -25,7 +25,7 @@ PixelStrict/
 ./scripts/run-windows.ps1 -ImagePath ./samples/house-pseudo.png
 ```
 
-`./scripts/run-windows.ps1 -LaunchLatest` はチェックアウト中のソース、依存ロック、アセット、Releaseの内容を前回のビルドと照合し、変更や欠落があれば再ビルドしてから起動します。`-BuildOnly` で起動せずに更新できます。デスクトップのショートカットには `powershell.exe -NoProfile -WindowStyle Hidden -File "<プロジェクトの絶対パス>\scripts\run-windows.ps1" -LaunchLatest` を指定します。自動でGitの更新を取得する機能はありません。起動時にビルドスクリプトが動くため、信頼できるチェックアウトで使ってください。
+`./scripts/run-windows.ps1 -LaunchLatest` はチェックアウト中のソース、依存ロック、アセット、Releaseの内容を前回のビルドと照合し、変更や欠落があれば再ビルドしてから起動します。`-BuildOnly` で起動せずに更新できます。デスクトップのショートカットには `powershell.exe -NoProfile -WindowStyle Hidden -File "<プロジェクトの絶対パス>\scripts\run-windows.ps1" -LaunchLatest` を指定します。起動中の旧版と並べて配置した `Release-<version>` も照合対象です。自動でGitの更新を取得する機能はありません。起動時にビルドスクリプトが動くため、信頼できるチェックアウトで使ってください。
 
 Windows用スクリプトは `%USERPROFILE%\development\flutter-3.50.4` があればそのSDKを使い、それ以外はPATHを参照します。Node.jsを使う補助作業は `.node-version` の26系に統一しています。アプリ自体にはNode.jsは不要です。
 
@@ -57,6 +57,8 @@ Developer Modeが無効でプラグインリンクの作成に失敗する場合
 保存PNGは次の2モードから選択できます。
 
 **背景を自動透過** は、画像外周の過半数を占める近似色を探し、外周から上下左右につながる画素を透明にします。RGB各成分の差が基準色から24以内の画素が対象です。閉じた輪郭の内側の同色は残ります。単色に近い背景向けで、複雑な背景やグラデーション、被写体と背景の色が近い画像では意図どおりに分離できない場合があります。候補がない場合や全面が同色の場合は透過処理をスキップします。
+
+**Logical pixels ＋ Grid Auto** では、背景を透過する前の画像でグリッドを推定し、選んだグリッドで透過後の色を再判定します。トリミング時に余白でグリッドの原点がずれた整数倍のドット絵は、被写体の縦横の色・透明度の変化がすべて同じドット幅に一致する場合に限り、被写体の位置に合わせて補正します。JPEGの圧縮ノイズやぼかしがある場合は通常の推定を使います。
 
 **透明な余白をトリミング** は変換後に不透明なセルを囲む最小の長方形を保存します。既に透過済みの画像にも使えます。全透明の場合は切り抜きません。以下はトリミング前のサイズです。
 
@@ -121,6 +123,8 @@ cargo run --release --manifest-path core/Cargo.toml --bin pixelstrict -- input.p
 `--shape 1|2|3` / JSONの`shape_protection`は省略時2（中）です。既存JSONはそのまま受け付けます。Shape弱も保護を有効にした弱いボーナスで、旧アルゴリズムへ戻すモードではありません。
 
 JSONでは `remove_background` と `trim` を個別に指定します。どちらも既定値は `false` です。Reportの `background_pixels_removed` は透過した入力画素数、`grid` は切り抜き前の評価グリッド、`crop` はグリッド内の切り抜き範囲（左上基準の `x, y, width, height`、単位はセル）です。実際のPNGサイズは `output_width` と `output_height` で確認できます。
+
+余白のずれを補正した場合は、`source_region` が元画像内のグリッド対象範囲を入力ピクセル単位で示します。候補スコアと分類の集計はグリッド推定時点の値です。出力画面にはセル数が変わったときに「32 × 32 → 32 × 27」のように表示します。Logical出力では常に1セル＝1pxです。
 
 Reportの`classes`は **[FLAT, EDGE, DETAIL, UNKNOWN, LINE]** の5要素です。先頭4要素の位置を維持して末尾にLINEを追加しました。トップレベルに`silhouette_count`（外形候補セル数）、`preserved_detail_count`（保護色を残した小形状セル数。物体数ではない）、`line_continuity_score`、`shape_score`を追加。各候補の`metrics`にはさらに`silhouette_retention`、`line_continuity_retention`、`line_width_retention`、`small_detail_retention`、`corner_edge_consistency`を出します。保持指標は0〜1で、対象がない項目は1です。`shape_score`では線の連続性に線幅保持率を掛けて評価します。画質の保証値ではありません。PNGは決定論的ですが、Reportの`processing_ms`は実測時間なので変動します。
 
